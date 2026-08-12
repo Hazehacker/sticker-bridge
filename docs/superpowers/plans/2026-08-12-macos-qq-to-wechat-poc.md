@@ -171,6 +171,7 @@ tempfile = "3.20"
 thiserror = "2.0"
 uuid = { version = "1.18", features = ["v4", "serde"] }
 walkdir = "2.5"
+webp-animation = "0.10"
 ```
 
 - [ ] **Step 3: 写失败的状态转换测试**
@@ -401,12 +402,13 @@ git commit -m "feat: 建立表情迁移领域骨架"
 
 - [ ] **Step 1: 写失败的静态图与动图指纹测试**
 
-测试必须在内存中生成 PNG 与 GIF，不读取个人文件。`crates/sticker-core/tests/fingerprint.rs`：
+测试必须在内存中生成 PNG、GIF 与动画 WebP，不读取个人文件。`crates/sticker-core/tests/fingerprint.rs`：
 
 ```rust
 use image::{codecs::gif::GifEncoder, Delay, DynamicImage, Frame, ImageBuffer, ImageFormat, Rgba};
 use std::io::Cursor;
 use sticker_core::{fingerprint_bytes, MediaKind};
+use webp_animation::prelude::Encoder;
 
 fn png(color: [u8; 4]) -> Vec<u8> {
     let image = DynamicImage::ImageRgba8(ImageBuffer::from_pixel(16, 16, Rgba(color)));
@@ -436,6 +438,15 @@ fn gif() -> Vec<u8> {
     bytes
 }
 
+fn animated_webp() -> Vec<u8> {
+    let red = [255, 0, 0, 255].repeat(16 * 16);
+    let blue = [0, 0, 255, 255].repeat(16 * 16);
+    let mut encoder = Encoder::new((16, 16)).unwrap();
+    encoder.add_frame(&red, 0).unwrap();
+    encoder.add_frame(&blue, 100).unwrap();
+    encoder.finalize(200).unwrap().to_vec()
+}
+
 #[test]
 fn exact_hash_is_stable_and_distinguishes_content() {
     let red_a = fingerprint_bytes(&png([255, 0, 0, 255])).unwrap();
@@ -449,6 +460,16 @@ fn exact_hash_is_stable_and_distinguishes_content() {
 #[test]
 fn animation_fingerprint_contains_every_decoded_frame() {
     let animated = fingerprint_bytes(&gif()).unwrap();
+    assert_eq!(animated.kind, MediaKind::Animated);
+    assert_eq!(animated.frame_count, 2);
+    assert_eq!(animated.duration_ms, 200);
+    assert_eq!(animated.frame_hashes.len(), 2);
+}
+
+#[test]
+fn animated_webp_uses_the_same_animation_fingerprint_model() {
+    let animated = fingerprint_bytes(&animated_webp()).unwrap();
+    assert_eq!(animated.format, "webp");
     assert_eq!(animated.kind, MediaKind::Animated);
     assert_eq!(animated.frame_count, 2);
     assert_eq!(animated.duration_ms, 200);
@@ -472,6 +493,9 @@ Expected：FAIL，错误包含 `no fingerprint_bytes in the root`。
 hex.workspace = true
 image.workspace = true
 sha2.workspace = true
+
+[dev-dependencies]
+webp-animation.workspace = true
 ```
 
 `crates/sticker-core/src/fingerprint.rs` 提供完整类型和算法：
@@ -546,9 +570,16 @@ pub fn fingerprint_bytes(bytes: &[u8]) -> Result<MediaFingerprint, FingerprintEr
     let reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
     let format = reader.format().ok_or(FingerprintError::NoFrames)?;
 
-    if format == ImageFormat::Gif {
-        let decoder = image::codecs::gif::GifDecoder::new(BufReader::new(Cursor::new(bytes)))?;
-        let frames = decoder.into_frames().collect_frames()?;
+    if matches!(format, ImageFormat::Gif | ImageFormat::WebP) {
+        let frames = match format {
+            ImageFormat::Gif => image::codecs::gif::GifDecoder::new(BufReader::new(Cursor::new(bytes)))?
+                .into_frames()
+                .collect_frames()?,
+            ImageFormat::WebP => image::codecs::webp::WebPDecoder::new(BufReader::new(Cursor::new(bytes)))?
+                .into_frames()
+                .collect_frames()?,
+            _ => unreachable!("format checked above"),
+        };
         let first = frames.first().ok_or(FingerprintError::NoFrames)?;
         let (width, height) = first.buffer().dimensions();
         let duration_ms = frames
@@ -603,7 +634,7 @@ cargo test -p sticker-core --test fingerprint
 cargo clippy -p sticker-core --all-targets -- -D warnings
 ```
 
-Expected：两个指纹测试通过，Clippy 退出 `0`。如果 `image 0.25` 的具体 API 与计划片段存在编译差异，只允许做保持函数签名和测试语义不变的机械调整。
+Expected：三个指纹测试通过，Clippy 退出 `0`。如果 `image 0.25` 的具体 API 与计划片段存在编译差异，只允许做保持函数签名和测试语义不变的机械调整。
 
 - [ ] **Step 4: 提交媒体指纹**
 
@@ -1559,9 +1590,10 @@ sticker-poc report --db target/poc/job.sqlite3 --output target/poc/report.md
 
 `generate-fixtures --valid-count 30` 固定生成 34 个输入：
 
-- 12 个不透明 PNG；
-- 8 个透明 PNG；
+- 10 个不透明 PNG；
+- 6 个透明 PNG；
 - 6 个两帧 GIF；
+- 4 个两帧动画 WebP；
 - 4 个静态 WebP；
 - 以上合计 30 个可导入的唯一有效表情；
 - 1 个与首个 PNG 内容相同但文件名不同的严格重复项；
@@ -1650,7 +1682,7 @@ cargo run -p sticker-poc -- qq-scan --root "$STICKER_QQ_ROOT" --output target/po
 
 - 发现唯一 `personal_emoji/Ori`；
 - 有效扫描数量与界面可见数量均为 30；
-- PNG、透明 PNG、GIF/WebP 均可解码并得到稳定指纹；
+- PNG、透明 PNG、GIF 动图、WebP 动图和静态 WebP 均可解码并得到稳定指纹；
 - 抽查 10 个项目内容一致；
 - 扫描前后源文件的大小和修改时间不变。
 
