@@ -1,2 +1,7 @@
 /.worktrees/
 /.superpowers/sdd/
+/target/
+/.DS_Store
+*.xcuserstate
+.swiftpm/
+native/macos-ax-helper/.build/
