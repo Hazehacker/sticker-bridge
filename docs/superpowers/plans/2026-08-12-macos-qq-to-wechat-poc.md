@@ -467,6 +467,13 @@ fn animation_fingerprint_contains_every_decoded_frame() {
 }
 
 #[test]
+fn different_solid_colors_do_not_match_after_transcoding() {
+    let red = fingerprint_bytes(&png([255, 0, 0, 255])).unwrap();
+    let blue = fingerprint_bytes(&png([0, 0, 255, 255])).unwrap();
+    assert!(!red.matches_transcoded(&blue));
+}
+
+#[test]
 fn animated_webp_uses_the_same_animation_fingerprint_model() {
     let animated = fingerprint_bytes(&animated_webp()).unwrap();
     assert_eq!(animated.format, "webp");
@@ -552,13 +559,29 @@ pub enum FingerprintError {
     NoFrames,
 }
 
-fn average_hash(image: &DynamicImage) -> u64 {
-    let gray = image.resize_exact(8, 8, image::imageops::FilterType::Triangle).to_luma8();
-    let average = gray.pixels().map(|pixel| u64::from(pixel[0])).sum::<u64>() / 64;
-    gray.pixels().enumerate().fold(0_u64, |bits, (index, pixel)| {
+fn visual_hash(image: &DynamicImage) -> u64 {
+    let sample = image.resize_exact(8, 6, image::imageops::FilterType::Triangle).to_rgba8();
+    let gray = DynamicImage::ImageRgba8(sample.clone()).to_luma8();
+    let average = gray.pixels().map(|pixel| u64::from(pixel[0])).sum::<u64>() / 48;
+    let luminance_bits = gray.pixels().enumerate().fold(0_u64, |bits, (index, pixel)| {
         let bit = if u64::from(pixel[0]) >= average { 1_u64 } else { 0_u64 };
         bits | (bit << index)
-    })
+    });
+    let pixel_count = u64::from(sample.width()) * u64::from(sample.height());
+    let (red, green, blue, alpha) = sample.pixels().fold((0_u64, 0_u64, 0_u64, 0_u64), |sum, pixel| {
+        (
+            sum.0 + u64::from(pixel[0]),
+            sum.1 + u64::from(pixel[1]),
+            sum.2 + u64::from(pixel[2]),
+            sum.3 + u64::from(pixel[3]),
+        )
+    });
+    let quantize = |sum: u64| ((sum / pixel_count) >> 3) & 0x1f;
+    let color_bits = quantize(red)
+        | (quantize(green) << 5)
+        | (quantize(blue) << 10)
+        | (u64::from(alpha / pixel_count < 250) << 15);
+    luminance_bits | (color_bits << 48)
 }
 
 fn format_name(format: ImageFormat) -> String {
@@ -591,7 +614,7 @@ pub fn fingerprint_bytes(bytes: &[u8]) -> Result<MediaFingerprint, FingerprintEr
             .sum();
         let frame_hashes = frames
             .iter()
-            .map(|frame| average_hash(&DynamicImage::ImageRgba8(frame.buffer().clone())))
+            .map(|frame| visual_hash(&DynamicImage::ImageRgba8(frame.buffer().clone())))
             .collect();
         return Ok(MediaFingerprint {
             sha256,
@@ -615,7 +638,7 @@ pub fn fingerprint_bytes(bytes: &[u8]) -> Result<MediaFingerprint, FingerprintEr
         kind: MediaKind::Static,
         frame_count: 1,
         duration_ms: 0,
-        frame_hashes: vec![average_hash(&decoded)],
+        frame_hashes: vec![visual_hash(&decoded)],
     })
 }
 ```
@@ -634,7 +657,7 @@ cargo test -p sticker-core --test fingerprint
 cargo clippy -p sticker-core --all-targets -- -D warnings
 ```
 
-Expected：三个指纹测试通过，Clippy 退出 `0`。如果 `image 0.25` 的具体 API 与计划片段存在编译差异，只允许做保持函数签名和测试语义不变的机械调整。
+Expected：四个指纹测试通过，Clippy 退出 `0`。如果 `image 0.25` 的具体 API 与计划片段存在编译差异，只允许做保持函数签名和测试语义不变的机械调整。
 
 - [ ] **Step 4: 提交媒体指纹**
 
@@ -991,7 +1014,7 @@ git commit -m "feat: 添加目标收藏差异验证"
 
 **Interfaces:**
 - Consumes: 一行一个 UTF-8 JSON 请求。
-- Produces: 一行一个 `AxResponse` JSON；命令为 `permission`、`snapshot`、`activate`、`press`、`setValue`，错误不包含用户输入值或完整文件路径。
+- Produces: 一行一个 `AxResponse` JSON；命令为 `permission`、`frontmost`、`snapshot`、`activate`、`press`、`setValue`，错误不包含用户输入值或完整文件路径。
 
 - [ ] **Step 1: 创建 Swift package 并写失败的纯选择器测试**
 
@@ -1064,6 +1087,7 @@ public struct AxSelector: Codable, Sendable, Equatable {
 
 public enum AxCommand: Codable, Sendable {
     case permission(prompt: Bool)
+    case frontmost(bundleId: String)
     case snapshot(bundleId: String, maxDepth: Int)
     case activate(bundleId: String)
     case press(bundleId: String, selector: AxSelector)
@@ -1083,6 +1107,7 @@ public struct AxResponse: Codable, Sendable {
     public let errorCode: String?
     public let message: String?
     public let trusted: Bool?
+    public let frontmost: Bool?
     public let tree: AxNode?
 }
 ```
@@ -1131,6 +1156,10 @@ public func accessibilityTrusted(prompt: Bool) -> Bool {
     return AXIsProcessTrustedWithOptions(options)
 }
 
+public func isFrontmost(bundleId: String) -> Bool {
+    NSWorkspace.shared.frontmostApplication?.bundleIdentifier == bundleId
+}
+
 public func activate(bundleId: String) throws {
     guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleId).only else {
         throw AxFailure.applicationNotRunning
@@ -1170,6 +1199,7 @@ private extension Array {
 ```text
 PermissionDenied
 ApplicationNotRunning
+NotFrontmost
 SelectorMissing
 SelectorAmbiguous
 ActionFailed
@@ -1177,6 +1207,8 @@ InvalidRequest
 ```
 
 `message` 只写固定错误描述和 AX 错误数字，不回显 `setValue.value`。单个请求失败后 helper 继续处理下一行。
+
+`frontmost` 命令比较 `NSWorkspace.shared.frontmostApplication?.bundleIdentifier`，并通过 `AxResponse.frontmost` 返回布尔值；Rust `require_frontmost` 只接受 `true`，否则返回 `TargetUiMismatch`。
 
 - [ ] **Step 5: 运行 Swift 测试和构建**
 
