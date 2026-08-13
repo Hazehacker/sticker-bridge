@@ -18,30 +18,25 @@ public func activate(bundleId: String) throws {
     guard applications.count == 1, let application = applications.first else {
         throw AxFailure.applicationNotRunning
     }
-    application.activate(options: [.activateAllWindows])
+    guard application.activate(options: [.activateAllWindows]) else {
+        throw AxFailure.actionFailed("AXActivate:0")
+    }
 }
 
 public func press(bundleId: String, selector: AxSelector) throws {
-    let matches = findAll(root: try applicationElement(bundleId: bundleId), selector: selector, maxDepth: maximumSafeDepth)
-    try requireUniqueMatch(matches.count)
-    let result = AXUIElementPerformAction(matches[0], kAXPressAction as CFString)
+    guard selector.isValid else { throw AxFailure.invalidRequest }
+    guard isFrontmost(bundleId: bundleId) else { throw AxFailure.notFrontmost }
+    let element = try findUniqueComplete(root: applicationElement(bundleId: bundleId), selector: selector, maxDepth: maximumSafeDepth)
+    guard isFrontmost(bundleId: bundleId) else { throw AxFailure.notFrontmost }
+    let result = AXUIElementPerformAction(element, kAXPressAction as CFString)
     guard result == .success else { throw AxFailure.actionFailed("AXPress:\(result.rawValue)") }
 }
 
 public func setValue(bundleId: String, selector: AxSelector, value: String) throws {
-    let matches = findAll(root: try applicationElement(bundleId: bundleId), selector: selector, maxDepth: maximumSafeDepth)
-    try requireUniqueMatch(matches.count)
-    let result = AXUIElementSetAttributeValue(matches[0], kAXValueAttribute as CFString, value as CFString)
+    guard selector.isValid else { throw AxFailure.invalidRequest }
+    guard isFrontmost(bundleId: bundleId) else { throw AxFailure.notFrontmost }
+    let element = try findUniqueComplete(root: applicationElement(bundleId: bundleId), selector: selector, maxDepth: maximumSafeDepth)
+    guard isFrontmost(bundleId: bundleId) else { throw AxFailure.notFrontmost }
+    let result = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, value as CFString)
     guard result == .success else { throw AxFailure.actionFailed("AXValue:\(result.rawValue)") }
-}
-
-private func requireUniqueMatch(_ count: Int) throws {
-    switch resolveMatchCount(count) {
-    case .missing:
-        throw AxFailure.selectorMissing
-    case .unique:
-        return
-    case .ambiguous(let count):
-        throw AxFailure.selectorAmbiguous(count)
-    }
 }

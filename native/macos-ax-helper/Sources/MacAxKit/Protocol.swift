@@ -9,8 +9,14 @@ public struct AxSelector: Codable, Sendable, Equatable {
         self.labels = labels
     }
 
+    public var isValid: Bool {
+        !role.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !labels.isEmpty
+            && labels.allSatisfy { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+
     public func matches(role: String?, title: String?, description: String?) -> Bool {
-        guard role == self.role else { return false }
+        guard isValid, role == self.role else { return false }
         let values = [title, description].compactMap { $0 }
         return labels.contains { label in values.contains(label) }
     }
@@ -84,6 +90,10 @@ public func failureResponse(for failure: AxFailure) -> AxResponse {
     switch failure {
     case .applicationNotRunning:
         return AxResponse(ok: false, errorCode: "ApplicationNotRunning", message: "Target application is not running.")
+    case .notFrontmost:
+        return AxResponse(ok: false, errorCode: "NotFrontmost", message: "Target application is not frontmost.")
+    case .invalidRequest:
+        return invalidRequestResponse()
     case .attributeReadFailed:
         return AxResponse(ok: false, errorCode: "ActionFailed", message: "Accessibility action failed.")
     case .selectorMissing:

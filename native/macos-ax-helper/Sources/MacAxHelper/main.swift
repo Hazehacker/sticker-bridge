@@ -30,9 +30,8 @@ private func execute(_ command: AxCommand) throws -> AxResponse {
     case .frontmost(let bundleId):
         return .success(frontmost: isFrontmost(bundleId: bundleId))
     case .snapshot(let bundleId, let maxDepth):
-        guard let depth = normalizedMaxDepth(maxDepth) else { return invalidRequestResponse() }
         guard accessibilityTrusted(prompt: false) else { return permissionDeniedResponse() }
-        return .success(tree: snapshot(element: try applicationElement(bundleId: bundleId), depth: 0, maxDepth: depth))
+        return .success(tree: snapshot(element: try applicationElement(bundleId: bundleId), depth: 0, maxDepth: boundedSnapshotDepth(maxDepth)))
     case .activate(let bundleId):
         guard accessibilityTrusted(prompt: false) else { return permissionDeniedResponse() }
         try activate(bundleId: bundleId)
@@ -49,8 +48,9 @@ private func execute(_ command: AxCommand) throws -> AxResponse {
 }
 
 private func write(_ response: AxResponse) {
-    guard let data = try? encoder.encode(response), let line = String(data: data, encoding: .utf8) else {
+    guard let data = try? encoder.encode(response) else {
         return
     }
-    print(line)
+    FileHandle.standardOutput.write(data)
+    FileHandle.standardOutput.write(Data([0x0A]))
 }

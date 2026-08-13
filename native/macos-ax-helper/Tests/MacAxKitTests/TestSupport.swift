@@ -15,6 +15,13 @@ struct ResponseWireFormat: Equatable {
     let messageIsAbsent: Bool
 }
 
+struct ImmediateResponseResult: Equatable {
+    let responseArrived: Bool
+    let stdinKeptOpenAtReceipt: Bool
+    let helperStillRunningAtReceipt: Bool
+    let errorCode: String?
+}
+
 func commandWireFormat() throws -> CommandWireFormat {
     let command = AxCommand.setValue(
         bundleId: "com.example.target",
@@ -44,4 +51,83 @@ func responseWireFormat() throws -> ResponseWireFormat {
         errorCodeIsAbsent: object?["errorCode"] == nil,
         messageIsAbsent: object?["message"] == nil
     )
+}
+
+func invalidRequestResponseArrivesBeforeInputCloses() throws -> ImmediateResponseResult {
+    let packageDirectory = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+    let executable = packageDirectory.appendingPathComponent(".build/debug/macos-ax-helper")
+    guard FileManager.default.isExecutableFile(atPath: executable.path) else {
+        throw TestSupportError.helperUnavailable
+    }
+
+    let process = Process()
+    let input = Pipe()
+    let output = Pipe()
+    let capture = LineCapture()
+    process.executableURL = executable
+    process.standardInput = input
+    process.standardOutput = output
+    try process.run()
+
+    defer {
+        output.fileHandleForReading.readabilityHandler = nil
+        input.fileHandleForWriting.closeFile()
+        if process.isRunning {
+            process.terminate()
+        }
+        process.waitUntilExit()
+    }
+
+    output.fileHandleForReading.readabilityHandler = { handle in
+        capture.append(handle.availableData)
+    }
+    input.fileHandleForWriting.write(Data("{}\n".utf8))
+
+    guard let responseData = capture.waitForLine(until: Date().addingTimeInterval(0.75)) else {
+        return ImmediateResponseResult(
+            responseArrived: false,
+            stdinKeptOpenAtReceipt: false,
+            helperStillRunningAtReceipt: false,
+            errorCode: nil
+        )
+    }
+
+    let errorCode = (try? JSONSerialization.jsonObject(with: responseData)) as? [String: Any]
+    return ImmediateResponseResult(
+        responseArrived: true,
+        stdinKeptOpenAtReceipt: true,
+        helperStillRunningAtReceipt: process.isRunning,
+        errorCode: errorCode?["errorCode"] as? String
+    )
+}
+
+private enum TestSupportError: Error {
+    case helperUnavailable
+}
+
+private final class LineCapture: @unchecked Sendable {
+    private let condition = NSCondition()
+    private var data = Data()
+
+    func append(_ chunk: Data) {
+        guard !chunk.isEmpty else { return }
+        condition.lock()
+        data.append(chunk)
+        condition.broadcast()
+        condition.unlock()
+    }
+
+    func waitForLine(until deadline: Date) -> Data? {
+        condition.lock()
+        defer { condition.unlock() }
+
+        while !data.contains(0x0A) {
+            guard condition.wait(until: deadline) else { return nil }
+        }
+        guard let newline = data.firstIndex(of: 0x0A) else { return nil }
+        return data[..<newline]
+    }
 }

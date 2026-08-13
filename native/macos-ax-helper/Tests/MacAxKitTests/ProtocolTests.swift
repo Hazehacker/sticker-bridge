@@ -39,3 +39,33 @@ import Testing
     #expect(normalizedMaxDepth(4) == 4)
     #expect(normalizedMaxDepth(10_000) == maximumSafeDepth)
 }
+
+@Test func invalidSelectorsFailClosedBeforeAccessibilityTraversal() {
+    let invalidSelectors = [
+        AxSelector(role: "", labels: ["Add"]),
+        AxSelector(role: "   ", labels: ["Add"]),
+        AxSelector(role: "AXButton", labels: []),
+        AxSelector(role: "AXButton", labels: [""]),
+        AxSelector(role: "AXButton", labels: [" \n\t "]),
+    ]
+
+    for selector in invalidSelectors {
+        #expect(!selector.isValid)
+        #expect(!selector.matches(role: "AXButton", title: "Add", description: nil))
+    }
+    #expect(failureResponse(for: .invalidRequest).errorCode == "InvalidRequest")
+}
+
+@Test func incompleteTraversalCannotResolveAUniqueActionTarget() {
+    #expect(resolveCompleteMatchCount(1, traversalComplete: false) == nil)
+    #expect(resolveCompleteMatchCount(1, traversalComplete: true) == .unique)
+}
+
+@Test func invalidJsonReceivesAnImmediateResponseWhileInputRemainsOpen() throws {
+    let response = try invalidRequestResponseArrivesBeforeInputCloses()
+
+    #expect(response.responseArrived)
+    #expect(response.stdinKeptOpenAtReceipt)
+    #expect(response.helperStillRunningAtReceipt)
+    #expect(response.errorCode == "InvalidRequest")
+}
