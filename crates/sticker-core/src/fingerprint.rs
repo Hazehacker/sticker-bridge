@@ -24,8 +24,8 @@ pub struct MediaFingerprint {
 
 impl MediaFingerprint {
     pub fn matches_transcoded(&self, other: &Self) -> bool {
-        if self.frame_count != self.frame_hashes.len()
-            || other.frame_count != other.frame_hashes.len()
+        if !self.is_consistent()
+            || !other.is_consistent()
             || self.width != other.width
             || self.height != other.height
             || self.kind != other.kind
@@ -39,7 +39,7 @@ impl MediaFingerprint {
                 .iter()
                 .zip(&other.frame_hashes)
                 .all(|(left, right)| (left ^ right).count_ones() <= 6),
-            1 => {
+            1 if self.kind == MediaKind::Animated => {
                 let (shorter, longer) = if self.frame_hashes.len() < other.frame_hashes.len() {
                     (&self.frame_hashes, &other.frame_hashes)
                 } else {
@@ -54,6 +54,16 @@ impl MediaFingerprint {
             }
             _ => false,
         }
+    }
+
+    fn is_consistent(&self) -> bool {
+        self.width > 0
+            && self.height > 0
+            && self.frame_count == self.frame_hashes.len()
+            && match self.kind {
+                MediaKind::Static => self.frame_count == 1 && self.duration_ms == 0,
+                MediaKind::Animated => self.frame_count >= 2,
+            }
     }
 }
 

@@ -136,6 +136,19 @@ fn animated_fingerprint(frame_hashes: Vec<u64>) -> MediaFingerprint {
     }
 }
 
+fn static_fingerprint(frame_hashes: Vec<u64>) -> MediaFingerprint {
+    MediaFingerprint {
+        sha256: "test".to_owned(),
+        format: "png".to_owned(),
+        width: 16,
+        height: 16,
+        kind: MediaKind::Static,
+        frame_count: frame_hashes.len(),
+        duration_ms: 0,
+        frame_hashes,
+    }
+}
+
 #[test]
 fn animated_fingerprints_match_when_one_has_an_extra_middle_frame() {
     let shorter = animated_fingerprint(vec![0, 0xff]);
@@ -157,4 +170,25 @@ fn transcoding_match_rejects_inconsistent_frame_metadata() {
     inconsistent.frame_count = 3;
     let valid = animated_fingerprint(vec![0b0001, 0b0010]);
     assert!(!inconsistent.matches_transcoded(&valid));
+}
+
+#[test]
+fn transcoding_match_rejects_static_fingerprint_without_a_frame() {
+    let invalid = static_fingerprint(vec![]);
+    let valid = static_fingerprint(vec![0]);
+    assert!(!invalid.matches_transcoded(&valid));
+}
+
+#[test]
+fn transcoding_match_rejects_animated_fingerprint_with_one_frame() {
+    let invalid = animated_fingerprint(vec![0]);
+    let valid = animated_fingerprint(vec![0, 0]);
+    assert!(!invalid.matches_transcoded(&valid));
+}
+
+#[test]
+fn transcoding_match_rejects_static_fingerprint_with_multiple_frames() {
+    let invalid = static_fingerprint(vec![0, 0]);
+    let valid = static_fingerprint(vec![0]);
+    assert!(!invalid.matches_transcoded(&valid));
 }
