@@ -132,6 +132,19 @@ struct WorkerRequest {
     bytes: Vec<u8>,
     reply: mpsc::SyncSender<Result<Vec<u8>, ()>>,
 }
+enum RequestFailure {
+    TransportTimeout,
+    ProtocolViolation,
+    Semantic(ImportError),
+}
+impl RequestFailure {
+    fn into_public(self) -> ImportError {
+        match self {
+            Self::TransportTimeout | Self::ProtocolViolation => ImportError::Protocol,
+            Self::Semantic(error) => error,
+        }
+    }
+}
 
 impl AxClient {
     pub fn spawn(helper_path: impl AsRef<Path>) -> Result<Self, ImportError> {
@@ -168,22 +181,23 @@ impl AxClient {
     }
     pub fn request(&mut self, command: AxCommand) -> Result<AxResponse, ImportError> {
         self.request_with_timeout(command, self.request_timeout)
+            .map_err(RequestFailure::into_public)
     }
     fn request_with_timeout(
         &mut self,
         command: AxCommand,
         timeout: Duration,
-    ) -> Result<AxResponse, ImportError> {
+    ) -> Result<AxResponse, RequestFailure> {
         if self.poisoned {
-            return Err(ImportError::Protocol);
+            return Err(RequestFailure::ProtocolViolation);
         }
         let bytes = match serde_json::to_vec(&command) {
             Ok(bytes) if bytes.len() < MAX_REQUEST_BYTES => bytes,
-            _ => return self.fail_closed(),
+            _ => return self.fail_closed_failure(),
         };
         let (reply_sender, reply_receiver) = mpsc::sync_channel(1);
         let Some(sender) = &self.sender else {
-            return self.fail_closed();
+            return self.fail_closed_failure();
         };
         if sender
             .send(WorkerRequest {
@@ -192,15 +206,19 @@ impl AxClient {
             })
             .is_err()
         {
-            return self.fail_closed();
+            return self.fail_closed_failure();
         }
         let frame = match reply_receiver.recv_timeout(timeout) {
             Ok(Ok(frame)) => frame,
-            _ => return self.fail_closed(),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                self.poison();
+                return Err(RequestFailure::TransportTimeout);
+            }
+            _ => return self.fail_closed_failure(),
         };
         let wire: WireAxResponse = match serde_json::from_slice(&frame) {
             Ok(wire) => wire,
-            Err(_) => return self.fail_closed(),
+            Err(_) => return self.fail_closed_failure(),
         };
         // Swift may send a fixed diagnostic message, but it never crosses this boundary.
         let _ = wire.message.as_deref();
@@ -216,17 +234,19 @@ impl AxClient {
         };
         match validate_response(&command, &response) {
             Ok(()) => {}
-            Err(()) => return self.fail_closed(),
+            Err(()) => return self.fail_closed_failure(),
         }
         if response.ok {
             Ok(response)
         } else {
-            Err(map_error_code(response.error_code.as_deref()))
+            Err(RequestFailure::Semantic(map_error_code(
+                response.error_code.as_deref(),
+            )))
         }
     }
-    fn fail_closed<T>(&mut self) -> Result<T, ImportError> {
+    fn fail_closed_failure<T>(&mut self) -> Result<T, RequestFailure> {
         self.poison();
-        Err(ImportError::Protocol)
+        Err(RequestFailure::ProtocolViolation)
     }
     fn poison(&mut self) {
         if self.poisoned {
@@ -295,8 +315,9 @@ impl AxClient {
                 remaining,
             ) {
                 Ok(response) => response,
-                Err(ImportError::Protocol) => return Err(ImportError::TimedOut),
-                Err(error) => return Err(error),
+                Err(RequestFailure::TransportTimeout) => return Err(ImportError::TimedOut),
+                Err(RequestFailure::ProtocolViolation) => return Err(ImportError::Protocol),
+                Err(RequestFailure::Semantic(error)) => return Err(error),
             };
             if Instant::now() >= deadline {
                 return Err(ImportError::TimedOut);

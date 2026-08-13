@@ -69,14 +69,41 @@ fn main() {
                     json!({"ok":true,"processId":42,"version":"4.1.10"})
                 },
             ),
-            "countMatches" => write_response(
-                &mut stdout,
-                if bundle_id == "bad-count" {
-                    json!({"ok":true,"matchCount":-1})
-                } else {
-                    json!({"ok":true,"matchCount":1})
-                },
-            ),
+            "countMatches" => {
+                let label = payload
+                    .get("selector")
+                    .and_then(|s| s.get("labels"))
+                    .and_then(|l| l.get(0))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if label == "malformed-count" {
+                    writeln!(stdout, "{{").unwrap();
+                    stdout.flush().unwrap();
+                    continue;
+                }
+                if label == "invalid-count" {
+                    write_response(
+                        &mut stdout,
+                        json!({"ok":false,"errorCode":"InvalidRequest"}),
+                    );
+                    continue;
+                }
+                if label == "frontmost-count" {
+                    write_response(&mut stdout, json!({"ok":false,"errorCode":"NotFrontmost"}));
+                    continue;
+                }
+                if label == "delayed-count" {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                write_response(
+                    &mut stdout,
+                    if bundle_id == "bad-count" {
+                        json!({"ok":true,"matchCount":-1})
+                    } else {
+                        json!({"ok":true,"matchCount":1})
+                    },
+                );
+            }
             "frontmost" => {
                 frontmost_was_checked = true;
                 write_response(

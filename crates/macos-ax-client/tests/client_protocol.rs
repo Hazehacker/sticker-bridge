@@ -217,6 +217,40 @@ fn invalid_success_shapes_poison_before_a_second_request() {
 }
 
 #[test]
+fn waits_distinguish_deadline_protocol_and_frontmost_failures() {
+    let special = |label: &str| Selector {
+        role: "AXButton".into(),
+        labels: vec![label.into()],
+    };
+    let mut delayed = AxClient::spawn_with_timeout(helper_path(), Duration::from_secs(1)).unwrap();
+    delayed.require_compatible(&profile()).unwrap();
+    let started = Instant::now();
+    assert_eq!(
+        delayed.wait_unique("com.tencent.xinWeChat", &special("delayed-count"), 30),
+        Err(ImportError::TimedOut)
+    );
+    assert!(started.elapsed() < Duration::from_secs(1));
+    let mut malformed = AxClient::spawn(helper_path()).unwrap();
+    malformed.require_compatible(&profile()).unwrap();
+    assert_eq!(
+        malformed.wait_unique("com.tencent.xinWeChat", &special("malformed-count"), 500),
+        Err(ImportError::Protocol)
+    );
+    let mut invalid = AxClient::spawn(helper_path()).unwrap();
+    invalid.require_compatible(&profile()).unwrap();
+    assert_eq!(
+        invalid.wait_unique("com.tencent.xinWeChat", &special("invalid-count"), 500),
+        Err(ImportError::Protocol)
+    );
+    let mut frontmost = AxClient::spawn(helper_path()).unwrap();
+    frontmost.require_compatible(&profile()).unwrap();
+    assert_eq!(
+        frontmost.wait_unique("com.tencent.xinWeChat", &special("frontmost-count"), 500),
+        Err(ImportError::UiMismatch)
+    );
+}
+
+#[test]
 fn helper_error_codes_map_without_exposing_response_message() {
     let cases = [
         ("error-permission", ImportError::PermissionDenied),
