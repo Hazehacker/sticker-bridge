@@ -1,0 +1,20 @@
+[package]
+name = "sticker-job"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+macos-ax-client = { path = "../macos-ax-client" }
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sticker-core = { path = "../sticker-core" }
+sticker-scan = { path = "../sticker-scan" }
+thiserror.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+image.workspace = true
+tempfile.workspace = true
