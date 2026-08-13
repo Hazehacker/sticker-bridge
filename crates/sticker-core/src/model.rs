@@ -107,7 +107,9 @@ impl ItemState {
                 | (Self::Failed, Self::Queued)
                 | (Self::Normalized, Self::Skipped)
         );
-        allowed.then_some(target).ok_or(StickerError::InvalidTransition)
+        allowed
+            .then_some(target)
+            .ok_or(StickerError::InvalidTransition)
     }
 }
 
