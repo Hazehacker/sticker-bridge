@@ -288,6 +288,9 @@ fn run_and_resume_fail_closed_before_real_automation() {
     fs::create_dir_all(&wechat).unwrap();
     let profile = repo().join("profiles/wechat/4.1.10-zh-Hans.json");
     let db = poc_output("batch-no-helper.sqlite3");
+    if db.exists() {
+        fs::remove_file(&db).unwrap();
+    }
     for command in ["run-batch", "resume"] {
         if command == "resume" {
             JobStore::open(&db).unwrap();
@@ -518,6 +521,88 @@ fn stop_after_zero_is_rejected_before_live_gates() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("E_INVALID_ARGS"));
+}
+
+#[test]
+fn run_batch_rejects_empty_or_nonempty_existing_database_without_mutation() {
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+    for populated in [false, true] {
+        let db = poc_output(&format!(
+            "existing-{}-{}.sqlite3",
+            populated,
+            std::process::id()
+        ));
+        if db.exists() {
+            fs::remove_file(&db).unwrap();
+        }
+        let store = JobStore::open(&db).unwrap();
+        if populated {
+            store
+                .create_item("existing-sha", "/existing/staged.png", ItemState::Queued)
+                .unwrap();
+        }
+        let before = store.all_items().unwrap();
+        drop(store);
+        let bytes_before = fs::read(&db).unwrap();
+        let staged_dir = db.parent().unwrap().join("staged");
+        let staged_count_before = fs::read_dir(&staged_dir)
+            .map(|entries| entries.count())
+            .unwrap_or_default();
+        let helper_dir = tempdir().unwrap();
+        let helper = helper_dir.path().join("helper.sh");
+        let marker = db
+            .parent()
+            .unwrap()
+            .join(format!("helper-marker-{populated}"));
+        #[cfg(unix)]
+        {
+            fs::write(
+                &helper,
+                format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
+            )
+            .unwrap();
+            let mut permissions = fs::metadata(&helper).unwrap().permissions();
+            permissions.set_mode(0o755);
+            fs::set_permissions(&helper, permissions).unwrap();
+        }
+        poc()
+            .env("STICKER_POC_AX_HELPER", &helper)
+            .args([
+                "run-batch",
+                "--qq-root",
+                "/missing",
+                "--source-snapshot",
+                "/missing",
+                "--wechat-root",
+                "/missing",
+                "--profile",
+                "/missing",
+                "--db",
+                db.to_str().unwrap(),
+            ])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("E_JOB_DB_EXISTS"))
+            .stderr(predicate::str::contains("E_AX_PERMISSION").not())
+            .stderr(predicate::str::contains(db.to_string_lossy().as_ref()).not())
+            .stderr(predicate::str::is_match("[0-9a-f]{64}").unwrap().not());
+        assert_eq!(
+            JobStore::open_existing(&db).unwrap().all_items().unwrap(),
+            before
+        );
+        assert_eq!(fs::read(&db).unwrap(), bytes_before);
+        assert_eq!(
+            fs::read_dir(&staged_dir)
+                .map(|entries| entries.count())
+                .unwrap_or_default(),
+            staged_count_before
+        );
+        assert!(
+            !marker.exists(),
+            "existing DB gate must precede helper launch"
+        );
+    }
 }
 
 #[cfg(unix)]

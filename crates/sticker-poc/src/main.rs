@@ -678,6 +678,11 @@ fn run_batch(
         return Err(CliError("E_INVALID_ARGS"));
     }
     let db = safe_output_file(db, false)?;
+    match fs::symlink_metadata(&db) {
+        Ok(_) => return Err(CliError("E_JOB_DB_EXISTS")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err(CliError("E_JOB_DB")),
+    }
     let source_snapshot = input_path(source_snapshot)?;
     let source: PublicSnapshot = serde_json::from_slice(
         &fs::read(source_snapshot).map_err(|_| CliError("E_SOURCE_SNAPSHOT"))?,
