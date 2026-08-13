@@ -24,18 +24,36 @@ pub struct MediaFingerprint {
 
 impl MediaFingerprint {
     pub fn matches_transcoded(&self, other: &Self) -> bool {
-        if self.width != other.width || self.height != other.height || self.kind != other.kind {
+        if self.frame_count != self.frame_hashes.len()
+            || other.frame_count != other.frame_hashes.len()
+            || self.width != other.width
+            || self.height != other.height
+            || self.kind != other.kind
+        {
             return false;
         }
-        if self.kind == MediaKind::Animated && self.frame_count.abs_diff(other.frame_count) > 1 {
-            return false;
-        }
-        self.frame_hashes.len() == other.frame_hashes.len()
-            && self
+
+        match self.frame_hashes.len().abs_diff(other.frame_hashes.len()) {
+            0 => self
                 .frame_hashes
                 .iter()
                 .zip(&other.frame_hashes)
-                .all(|(left, right)| (left ^ right).count_ones() <= 6)
+                .all(|(left, right)| (left ^ right).count_ones() <= 6),
+            1 => {
+                let (shorter, longer) = if self.frame_hashes.len() < other.frame_hashes.len() {
+                    (&self.frame_hashes, &other.frame_hashes)
+                } else {
+                    (&other.frame_hashes, &self.frame_hashes)
+                };
+                (0..longer.len()).any(|skip_index| {
+                    shorter.iter().enumerate().all(|(index, hash)| {
+                        let longer_index = if index < skip_index { index } else { index + 1 };
+                        (*hash ^ longer[longer_index]).count_ones() <= 6
+                    })
+                })
+            }
+            _ => false,
+        }
     }
 }
 
@@ -100,43 +118,18 @@ pub fn fingerprint_bytes(bytes: &[u8]) -> Result<MediaFingerprint, FingerprintEr
     let reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
     let format = reader.format().ok_or(FingerprintError::NoFrames)?;
 
-    if matches!(format, ImageFormat::Gif | ImageFormat::WebP) {
-        let frames = match format {
-            ImageFormat::Gif => {
-                image::codecs::gif::GifDecoder::new(BufReader::new(Cursor::new(bytes)))?
-                    .into_frames()
-                    .collect_frames()?
-            }
-            ImageFormat::WebP => {
-                image::codecs::webp::WebPDecoder::new(BufReader::new(Cursor::new(bytes)))?
-                    .into_frames()
-                    .collect_frames()?
-            }
-            _ => unreachable!("format checked above"),
-        };
-        let first = frames.first().ok_or(FingerprintError::NoFrames)?;
-        let (width, height) = first.buffer().dimensions();
-        let duration_ms = frames
-            .iter()
-            .map(|frame| {
-                let (numerator, denominator) = frame.delay().numer_denom_ms();
-                u64::from(numerator) / u64::from(denominator.max(1))
-            })
-            .sum();
-        let frame_hashes = frames
-            .iter()
-            .map(|frame| visual_hash(&DynamicImage::ImageRgba8(frame.buffer().clone())))
-            .collect();
-        return Ok(MediaFingerprint {
-            sha256,
-            format: format_name(format),
-            width,
-            height,
-            kind: MediaKind::Animated,
-            frame_count: frames.len(),
-            duration_ms,
-            frame_hashes,
-        });
+    if format == ImageFormat::Gif {
+        let frames = image::codecs::gif::GifDecoder::new(BufReader::new(Cursor::new(bytes)))?
+            .into_frames()
+            .collect_frames()?;
+        return fingerprint_frames(sha256, format, frames);
+    }
+
+    if format == ImageFormat::WebP {
+        let decoder = image::codecs::webp::WebPDecoder::new(BufReader::new(Cursor::new(bytes)))?;
+        if decoder.has_animation() {
+            return fingerprint_frames(sha256, format, decoder.into_frames().collect_frames()?);
+        }
     }
 
     let decoded = reader.decode()?;
@@ -150,5 +143,44 @@ pub fn fingerprint_bytes(bytes: &[u8]) -> Result<MediaFingerprint, FingerprintEr
         frame_count: 1,
         duration_ms: 0,
         frame_hashes: vec![visual_hash(&decoded)],
+    })
+}
+
+fn fingerprint_frames(
+    sha256: String,
+    format: ImageFormat,
+    frames: Vec<image::Frame>,
+) -> Result<MediaFingerprint, FingerprintError> {
+    let first = frames.first().ok_or(FingerprintError::NoFrames)?;
+    let (width, height) = first.buffer().dimensions();
+    let kind = if frames.len() > 1 {
+        MediaKind::Animated
+    } else {
+        MediaKind::Static
+    };
+    let duration_ms = if kind == MediaKind::Animated {
+        frames
+            .iter()
+            .map(|frame| {
+                let (numerator, denominator) = frame.delay().numer_denom_ms();
+                u64::from(numerator) / u64::from(denominator.max(1))
+            })
+            .sum()
+    } else {
+        0
+    };
+    let frame_hashes = frames
+        .iter()
+        .map(|frame| visual_hash(&DynamicImage::ImageRgba8(frame.buffer().clone())))
+        .collect();
+    Ok(MediaFingerprint {
+        sha256,
+        format: format_name(format),
+        width,
+        height,
+        kind,
+        frame_count: frames.len(),
+        duration_ms,
+        frame_hashes,
     })
 }
