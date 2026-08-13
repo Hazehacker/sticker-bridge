@@ -5,6 +5,8 @@ struct CommandWireFormat: Equatable {
     let bundleId: String?
     let value: String?
     let selectorRole: String?
+    let processId: Int?
+    let version: String?
     let decodesPermission: Bool
 }
 
@@ -25,6 +27,8 @@ struct ImmediateResponseResult: Equatable {
 func commandWireFormat() throws -> CommandWireFormat {
     let command = AxCommand.setValue(
         bundleId: "com.example.target",
+        processId: 42,
+        version: "1.0",
         selector: AxSelector(role: "AXTextField", labels: ["Search"]),
         value: "private input"
     )
@@ -37,7 +41,29 @@ func commandWireFormat() throws -> CommandWireFormat {
         bundleId: payload?["bundleId"] as? String,
         value: payload?["value"] as? String,
         selectorRole: (payload?["selector"] as? [String: Any])?["role"] as? String,
+        processId: payload?["processId"] as? Int,
+        version: payload?["version"] as? String,
         decodesPermission: decoded == .permission(prompt: true)
+    )
+}
+
+struct NewCommandWireFormat: Equatable {
+    let applicationInfoBundleId: String?
+    let countProcessId: Int?
+    let countMaxDepth: Int?
+    let pressVersion: String?
+}
+
+func newCommandWireFormat() throws -> NewCommandWireFormat {
+    let selector = AxSelector(role: "AXButton", labels: ["Add"])
+    let info = try JSONSerialization.jsonObject(with: JSONEncoder().encode(AxCommand.applicationInfo(bundleId: "com.tencent.xinWeChat"))) as? [String: Any]
+    let count = try JSONSerialization.jsonObject(with: JSONEncoder().encode(AxCommand.countMatches(bundleId: "com.tencent.xinWeChat", processId: 42, version: "4.1.10", selector: selector, maxDepth: 12))) as? [String: Any]
+    let press = try JSONSerialization.jsonObject(with: JSONEncoder().encode(AxCommand.press(bundleId: "com.tencent.xinWeChat", processId: 42, version: "4.1.10", selector: selector))) as? [String: Any]
+    return NewCommandWireFormat(
+        applicationInfoBundleId: (info?["applicationInfo"] as? [String: Any])?["bundleId"] as? String,
+        countProcessId: (count?["countMatches"] as? [String: Any])?["processId"] as? Int,
+        countMaxDepth: (count?["countMatches"] as? [String: Any])?["maxDepth"] as? Int,
+        pressVersion: (press?["press"] as? [String: Any])?["version"] as? String
     )
 }
 

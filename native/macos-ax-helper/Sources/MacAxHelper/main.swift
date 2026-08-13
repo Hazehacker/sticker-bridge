@@ -32,17 +32,23 @@ private func execute(_ command: AxCommand) throws -> AxResponse {
     case .snapshot(let bundleId, let maxDepth):
         guard accessibilityTrusted(prompt: false) else { return permissionDeniedResponse() }
         return .success(tree: snapshot(element: try applicationElement(bundleId: bundleId), depth: 0, maxDepth: boundedSnapshotDepth(maxDepth)))
+    case .applicationInfo(let bundleId):
+        let info = try applicationInfo(bundleId: bundleId)
+        return .success(processId: info.processId, version: info.version)
+    case .countMatches(let bundleId, let processId, let version, let selector, let maxDepth):
+        guard accessibilityTrusted(prompt: false) else { return permissionDeniedResponse() }
+        return .success(matchCount: try strictMatchCount(bundleId: bundleId, processId: processId, version: version, selector: selector, maxDepth: maxDepth))
     case .activate(let bundleId):
         guard accessibilityTrusted(prompt: false) else { return permissionDeniedResponse() }
         try activate(bundleId: bundleId)
         return .success()
-    case .press(let bundleId, let selector):
+    case .press(let bundleId, let processId, let version, let selector):
         guard accessibilityTrusted(prompt: false) else { return permissionDeniedResponse() }
-        try press(bundleId: bundleId, selector: selector)
+        try press(bundleId: bundleId, processId: processId, version: version, selector: selector)
         return .success()
-    case .setValue(let bundleId, let selector, let value):
+    case .setValue(let bundleId, let processId, let version, let selector, let value):
         guard accessibilityTrusted(prompt: false) else { return permissionDeniedResponse() }
-        try setValue(bundleId: bundleId, selector: selector, value: value)
+        try setValue(bundleId: bundleId, processId: processId, version: version, selector: selector, value: value)
         return .success()
     }
 }

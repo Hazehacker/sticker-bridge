@@ -26,9 +26,11 @@ public enum AxCommand: Codable, Sendable, Equatable {
     case permission(prompt: Bool)
     case frontmost(bundleId: String)
     case snapshot(bundleId: String, maxDepth: Int)
+    case applicationInfo(bundleId: String)
+    case countMatches(bundleId: String, processId: Int32, version: String, selector: AxSelector, maxDepth: Int)
     case activate(bundleId: String)
-    case press(bundleId: String, selector: AxSelector)
-    case setValue(bundleId: String, selector: AxSelector, value: String)
+    case press(bundleId: String, processId: Int32, version: String, selector: AxSelector)
+    case setValue(bundleId: String, processId: Int32, version: String, selector: AxSelector, value: String)
 }
 
 public struct AxNode: Codable, Sendable, Equatable {
@@ -60,6 +62,9 @@ public struct AxResponse: Codable, Sendable, Equatable {
     public let trusted: Bool?
     public let frontmost: Bool?
     public let tree: AxNode?
+    public let processId: Int32?
+    public let version: String?
+    public let matchCount: Int?
 
     public init(
         ok: Bool,
@@ -67,7 +72,7 @@ public struct AxResponse: Codable, Sendable, Equatable {
         message: String? = nil,
         trusted: Bool? = nil,
         frontmost: Bool? = nil,
-        tree: AxNode? = nil
+        tree: AxNode? = nil, processId: Int32? = nil, version: String? = nil, matchCount: Int? = nil
     ) {
         self.ok = ok
         self.errorCode = errorCode
@@ -75,10 +80,13 @@ public struct AxResponse: Codable, Sendable, Equatable {
         self.trusted = trusted
         self.frontmost = frontmost
         self.tree = tree
+        self.processId = processId
+        self.version = version
+        self.matchCount = matchCount
     }
 
-    public static func success(trusted: Bool? = nil, frontmost: Bool? = nil, tree: AxNode? = nil) -> Self {
-        Self(ok: true, trusted: trusted, frontmost: frontmost, tree: tree)
+    public static func success(trusted: Bool? = nil, frontmost: Bool? = nil, tree: AxNode? = nil, processId: Int32? = nil, version: String? = nil, matchCount: Int? = nil) -> Self {
+        Self(ok: true, trusted: trusted, frontmost: frontmost, tree: tree, processId: processId, version: version, matchCount: matchCount)
     }
 }
 

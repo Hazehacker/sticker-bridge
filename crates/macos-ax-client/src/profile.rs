@@ -45,9 +45,9 @@ impl WeChatProfile {
         Ok(profile)
     }
     pub fn validate(&self) -> Result<(), ImportError> {
-        if self.bundle_id.trim().is_empty()
-            || self.version.trim().is_empty()
-            || self.locale.trim().is_empty()
+        if self.bundle_id != "com.tencent.xinWeChat"
+            || self.version != "4.1.10"
+            || self.locale != "zh-Hans"
             || self.step_timeout_ms == 0
             || self.step_timeout_ms > Self::MAX_TIMEOUT_MS
         {

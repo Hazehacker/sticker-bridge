@@ -48,6 +48,36 @@ public func applicationElement(bundleId: String) throws -> AXUIElement {
     return AXUIElementCreateApplication(application.processIdentifier)
 }
 
+public struct ApplicationInfo: Equatable, Sendable { public let processId: Int32; public let version: String }
+public func identityMatches(expectedProcessId: Int32, expectedVersion: String, actual: ApplicationInfo) -> Bool {
+    expectedProcessId > 0 && !expectedVersion.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        && actual.processId == expectedProcessId && actual.version == expectedVersion
+}
+public func isValidCountQuery(selector: AxSelector, maxDepth: Int) -> Bool {
+    selector.isValid && (0...maximumSafeDepth).contains(maxDepth)
+}
+public func applicationInfo(bundleId: String) throws -> ApplicationInfo {
+    let apps = NSRunningApplication.runningApplications(withBundleIdentifier: bundleId)
+    guard apps.count == 1, let app = apps.first,
+          let bundle = app.bundleURL.flatMap(Bundle.init(url:)),
+          let version = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+          !version.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw AxFailure.applicationNotRunning }
+    return ApplicationInfo(processId: app.processIdentifier, version: version)
+}
+public func requireApplicationIdentity(bundleId: String, processId: Int32, version: String) throws {
+    let actual = try applicationInfo(bundleId: bundleId)
+    guard identityMatches(expectedProcessId: processId, expectedVersion: version, actual: actual) else { throw AxFailure.actionFailed("IdentityMismatch") }
+}
+public func strictMatchCount(bundleId: String, processId: Int32, version: String, selector: AxSelector, maxDepth: Int) throws -> Int {
+    guard isValidCountQuery(selector: selector, maxDepth: maxDepth) else { throw AxFailure.invalidRequest }
+    try requireApplicationIdentity(bundleId: bundleId, processId: processId, version: version)
+    guard isFrontmost(bundleId: bundleId) else { throw AxFailure.notFrontmost }
+    let matches = try findAllComplete(element: applicationElement(bundleId: bundleId), selector: selector, depth: 0, maxDepth: maxDepth)
+    try requireApplicationIdentity(bundleId: bundleId, processId: processId, version: version)
+    guard isFrontmost(bundleId: bundleId) else { throw AxFailure.notFrontmost }
+    return matches.count
+}
+
 public func snapshot(element: AXUIElement, depth: Int, maxDepth: Int) -> AxNode {
     let role = readString(element, attribute: kAXRoleAttribute)
     let title = readString(element, attribute: kAXTitleAttribute)
@@ -91,7 +121,7 @@ func findUniqueComplete(root: AXUIElement, selector: AxSelector, maxDepth: Int) 
     }
 }
 
-private func findAllComplete(element: AXUIElement, selector: AxSelector, depth: Int, maxDepth: Int) throws -> [AXUIElement] {
+func findAllComplete(element: AXUIElement, selector: AxSelector, depth: Int, maxDepth: Int) throws -> [AXUIElement] {
     let role = try readOptionalStringStrict(element, attribute: kAXRoleAttribute)
     let title = try readOptionalStringStrict(element, attribute: kAXTitleAttribute)
     let description = try readOptionalStringStrict(element, attribute: kAXDescriptionAttribute)

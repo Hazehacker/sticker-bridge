@@ -23,20 +23,24 @@ public func activate(bundleId: String) throws {
     }
 }
 
-public func press(bundleId: String, selector: AxSelector) throws {
+public func press(bundleId: String, processId: Int32, version: String, selector: AxSelector) throws {
     guard selector.isValid else { throw AxFailure.invalidRequest }
     guard isFrontmost(bundleId: bundleId) else { throw AxFailure.notFrontmost }
+    try requireApplicationIdentity(bundleId: bundleId, processId: processId, version: version)
     let element = try findUniqueComplete(root: applicationElement(bundleId: bundleId), selector: selector, maxDepth: maximumSafeDepth)
     guard isFrontmost(bundleId: bundleId) else { throw AxFailure.notFrontmost }
+    try requireApplicationIdentity(bundleId: bundleId, processId: processId, version: version)
     let result = AXUIElementPerformAction(element, kAXPressAction as CFString)
     guard result == .success else { throw AxFailure.actionFailed("AXPress:\(result.rawValue)") }
 }
 
-public func setValue(bundleId: String, selector: AxSelector, value: String) throws {
+public func setValue(bundleId: String, processId: Int32, version: String, selector: AxSelector, value: String) throws {
     guard selector.isValid else { throw AxFailure.invalidRequest }
     guard isFrontmost(bundleId: bundleId) else { throw AxFailure.notFrontmost }
+    try requireApplicationIdentity(bundleId: bundleId, processId: processId, version: version)
     let element = try findUniqueComplete(root: applicationElement(bundleId: bundleId), selector: selector, maxDepth: maximumSafeDepth)
     guard isFrontmost(bundleId: bundleId) else { throw AxFailure.notFrontmost }
+    try requireApplicationIdentity(bundleId: bundleId, processId: processId, version: version)
     let result = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, value as CFString)
     guard result == .success else { throw AxFailure.actionFailed("AXValue:\(result.rawValue)") }
 }

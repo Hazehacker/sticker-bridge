@@ -18,6 +18,7 @@ pub enum ImportError {
 }
 
 pub trait Automation {
+    fn require_compatible(&mut self, profile: &WeChatProfile) -> Result<(), ImportError>;
     fn require_frontmost(&mut self, bundle_id: &str) -> Result<(), ImportError>;
     fn require_unique(&mut self, bundle_id: &str, selector: &Selector) -> Result<(), ImportError>;
     fn press(&mut self, bundle_id: &str, selector: &Selector) -> Result<(), ImportError>;
@@ -51,6 +52,7 @@ pub fn import_one(
     }
     let media = media_path.to_str().ok_or(ImportError::InvalidMediaPath)?;
     profile.validate()?;
+    automation.require_compatible(profile)?;
     automation.require_frontmost(&profile.bundle_id)?;
     automation.require_unique(&profile.bundle_id, &profile.ready_marker)?;
     automation.press(&profile.bundle_id, &profile.add_button)?;

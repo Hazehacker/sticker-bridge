@@ -1,5 +1,6 @@
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
+use std::time::Duration;
 
 fn main() {
     let stdin = io::stdin();
@@ -36,6 +37,16 @@ fn main() {
         if name == "snapshot" && bundle_id == "eof" {
             return;
         }
+        if name == "snapshot" && bundle_id == "hang" {
+            loop {
+                std::thread::sleep(Duration::from_secs(60));
+            }
+        }
+        if name == "snapshot" && bundle_id == "oversized" {
+            stdout.write_all(&vec![b'x'; 1024 * 1024 + 1]).unwrap();
+            stdout.flush().unwrap();
+            continue;
+        }
         if name == "snapshot" && bundle_id == "unknown-shape" {
             write_response(&mut stdout, json!({"ok":true,"unexpected":true}));
             continue;
@@ -50,9 +61,32 @@ fn main() {
             continue;
         }
         match name.as_str() {
+            "applicationInfo" => write_response(
+                &mut stdout,
+                if bundle_id == "bad-info" {
+                    json!({"ok":true,"processId":42})
+                } else {
+                    json!({"ok":true,"processId":42,"version":"4.1.10"})
+                },
+            ),
+            "countMatches" => write_response(
+                &mut stdout,
+                if bundle_id == "bad-count" {
+                    json!({"ok":true,"matchCount":-1})
+                } else {
+                    json!({"ok":true,"matchCount":1})
+                },
+            ),
             "frontmost" => {
                 frontmost_was_checked = true;
-                write_response(&mut stdout, json!({"ok":true,"frontmost":true}));
+                write_response(
+                    &mut stdout,
+                    if bundle_id == "bad-front" {
+                        json!({"ok":true})
+                    } else {
+                        json!({"ok":true,"frontmost":true})
+                    },
+                );
             }
             "press" | "setValue" => {
                 let ok = frontmost_was_checked;

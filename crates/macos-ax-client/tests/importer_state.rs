@@ -6,6 +6,9 @@ struct FakeAutomation {
 }
 
 impl Automation for FakeAutomation {
+    fn require_compatible(&mut self, _: &WeChatProfile) -> Result<(), ImportError> {
+        self.expect("compatible")
+    }
     fn require_frontmost(&mut self, _: &str) -> Result<(), ImportError> {
         self.expect("frontmost")
     }
@@ -38,6 +41,7 @@ impl FakeAutomation {
 fn imports_only_after_every_expected_ui_transition() {
     let mut fake = FakeAutomation {
         events: VecDeque::from([
+            "compatible",
             "frontmost",
             "unique",
             "press",
@@ -57,7 +61,7 @@ fn imports_only_after_every_expected_ui_transition() {
 #[test]
 fn missing_expected_transition_stops_before_next_action() {
     let mut fake = FakeAutomation {
-        events: VecDeque::from(["frontmost", "wrong", "press"]),
+        events: VecDeque::from(["compatible", "frontmost", "wrong", "press"]),
     };
     assert_eq!(
         import_one(&mut fake, &profile(), Path::new("/private/tmp/sticker.png")),
@@ -120,6 +124,56 @@ fn invalid_selector_or_timeout_fails_before_any_automation_event() {
         Err(ImportError::Protocol)
     );
     assert!(fake.events.is_empty());
+}
+
+#[test]
+fn unsupported_profile_tuple_fails_before_any_automation_event() {
+    let mut profile = profile();
+    profile.version = "4.1.11".to_owned();
+    let mut fake = FakeAutomation {
+        events: VecDeque::new(),
+    };
+    assert_eq!(
+        import_one(&mut fake, &profile, Path::new("/private/tmp/sticker.png")),
+        Err(ImportError::Protocol)
+    );
+    assert!(fake.events.is_empty());
+}
+
+struct VersionMismatch;
+impl Automation for VersionMismatch {
+    fn require_compatible(&mut self, _: &WeChatProfile) -> Result<(), ImportError> {
+        Err(ImportError::UiMismatch)
+    }
+    fn require_frontmost(&mut self, _: &str) -> Result<(), ImportError> {
+        panic!("must stop before UI")
+    }
+    fn require_unique(&mut self, _: &str, _: &Selector) -> Result<(), ImportError> {
+        panic!("must stop before UI")
+    }
+    fn press(&mut self, _: &str, _: &Selector) -> Result<(), ImportError> {
+        panic!("must stop before UI")
+    }
+    fn set_value(&mut self, _: &str, _: &Selector, _: &str) -> Result<(), ImportError> {
+        panic!("must stop before UI")
+    }
+    fn wait_unique(&mut self, _: &str, _: &Selector, _: u64) -> Result<(), ImportError> {
+        panic!("must stop before UI")
+    }
+    fn wait_absent(&mut self, _: &str, _: &Selector, _: u64) -> Result<(), ImportError> {
+        panic!("must stop before UI")
+    }
+}
+#[test]
+fn actual_version_mismatch_stops_before_later_ui_events() {
+    assert_eq!(
+        import_one(
+            &mut VersionMismatch,
+            &profile(),
+            Path::new("/private/tmp/sticker.png")
+        ),
+        Err(ImportError::UiMismatch)
+    );
 }
 
 fn profile() -> WeChatProfile {

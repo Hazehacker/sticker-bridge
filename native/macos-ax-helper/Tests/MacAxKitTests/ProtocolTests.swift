@@ -7,7 +7,27 @@ import Testing
     #expect(wireFormat.bundleId == "com.example.target")
     #expect(wireFormat.value == "private input")
     #expect(wireFormat.selectorRole == "AXTextField")
+    #expect(wireFormat.processId == 42)
+    #expect(wireFormat.version == "1.0")
     #expect(wireFormat.decodesPermission)
+}
+
+@Test func newCommandsUseExactAssociatedValueWireFormat() throws {
+    let wireFormat = try newCommandWireFormat()
+    #expect(wireFormat.applicationInfoBundleId == "com.tencent.xinWeChat")
+    #expect(wireFormat.countProcessId == 42)
+    #expect(wireFormat.countMaxDepth == 12)
+    #expect(wireFormat.pressVersion == "4.1.10")
+}
+
+@Test func identityAndCountQueryArgumentsFailClosed() {
+    let actual = ApplicationInfo(processId: 42, version: "4.1.10")
+    #expect(identityMatches(expectedProcessId: 42, expectedVersion: "4.1.10", actual: actual))
+    #expect(!identityMatches(expectedProcessId: 43, expectedVersion: "4.1.10", actual: actual))
+    #expect(!identityMatches(expectedProcessId: 42, expectedVersion: " ", actual: actual))
+    #expect(isValidCountQuery(selector: AxSelector(role: "AXButton", labels: ["Add"]), maxDepth: 12))
+    #expect(!isValidCountQuery(selector: AxSelector(role: "", labels: ["Add"]), maxDepth: 1))
+    #expect(!isValidCountQuery(selector: AxSelector(role: "AXButton", labels: ["Add"]), maxDepth: 13))
 }
 
 @Test func responseEncodesOnlyDefinedFields() throws {
