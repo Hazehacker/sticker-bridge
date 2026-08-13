@@ -1,4 +1,7 @@
-use std::{collections::HashSet, path::PathBuf};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+};
 
 use serde::{Deserialize, Serialize};
 use sticker_core::MediaFingerprint;
@@ -17,13 +20,31 @@ pub fn verify_added_asset(
     after: &[ScannedAsset],
     expected: &MediaFingerprint,
 ) -> VerifyOutcome {
+    if !expected.is_consistent() {
+        return VerifyOutcome::Missing;
+    }
+
+    let after_path_counts = after.iter().fold(HashMap::new(), |mut counts, asset| {
+        *counts.entry(&asset.relative_path).or_insert(0_usize) += 1;
+        counts
+    });
+    // A duplicate path makes the snapshot internally contradictory. Reject the whole
+    // snapshot instead of selecting a potentially stale or conflicting row.
+    if let Some(candidates) = after.iter().find_map(|asset| {
+        let count = after_path_counts[&asset.relative_path];
+        (count > 1).then_some(count)
+    }) {
+        return VerifyOutcome::Ambiguous { candidates };
+    }
+
     let old_paths: HashSet<&PathBuf> = before.iter().map(|asset| &asset.relative_path).collect();
     let candidates: Vec<&ScannedAsset> = after
         .iter()
         .filter(|asset| !old_paths.contains(&asset.relative_path))
         .filter(|asset| {
-            asset.fingerprint.sha256 == expected.sha256
-                || expected.matches_transcoded(&asset.fingerprint)
+            asset.fingerprint.is_consistent()
+                && (asset.fingerprint.sha256 == expected.sha256
+                    || expected.matches_transcoded(&asset.fingerprint))
         })
         .collect();
 

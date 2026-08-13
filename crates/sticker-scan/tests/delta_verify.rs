@@ -108,3 +108,48 @@ fn malformed_visual_fingerprint_does_not_match_as_transcoded() {
         VerifyOutcome::Missing
     );
 }
+
+#[test]
+fn malformed_candidate_with_matching_sha_is_missing() {
+    let mut malformed = asset("new", "abc", 7);
+    malformed.fingerprint.frame_count = 2;
+    let expected = asset("source", "abc", 7).fingerprint;
+
+    assert_eq!(
+        verify_added_asset(&[], &[malformed], &expected),
+        VerifyOutcome::Missing
+    );
+}
+
+#[test]
+fn malformed_expected_with_matching_sha_is_missing() {
+    let mut expected = asset("source", "abc", 7).fingerprint;
+    expected.frame_count = 2;
+
+    assert_eq!(
+        verify_added_asset(&[], &[asset("new", "abc", 7)], &expected),
+        VerifyOutcome::Missing
+    );
+}
+
+#[test]
+fn duplicate_new_path_with_one_matching_row_is_ambiguous() {
+    let expected = asset("source", "abc", 7).fingerprint;
+    let after = [asset("new", "abc", 7), asset("new", "different", u64::MAX)];
+
+    assert_eq!(
+        verify_added_asset(&[], &after, &expected),
+        VerifyOutcome::Ambiguous { candidates: 2 }
+    );
+}
+
+#[test]
+fn duplicate_new_path_with_two_matching_rows_is_ambiguous() {
+    let expected = asset("source", "abc", 7).fingerprint;
+    let after = [asset("new", "abc", 7), asset("new", "different", 3)];
+
+    assert_eq!(
+        verify_added_asset(&[], &after, &expected),
+        VerifyOutcome::Ambiguous { candidates: 2 }
+    );
+}

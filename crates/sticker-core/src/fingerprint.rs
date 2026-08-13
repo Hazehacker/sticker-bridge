@@ -56,7 +56,7 @@ impl MediaFingerprint {
         }
     }
 
-    fn is_consistent(&self) -> bool {
+    pub fn is_consistent(&self) -> bool {
         self.width > 0
             && self.height > 0
             && self.frame_count == self.frame_hashes.len()
