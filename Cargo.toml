@@ -2,6 +2,7 @@
 members = [
   "crates/sticker-core",
   "crates/sticker-scan",
+  "crates/macos-ax-client",
 ]
 resolver = "3"
 

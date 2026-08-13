@@ -1,0 +1,17 @@
+[package]
+name = "macos-ax-client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[[bin]]
+name = "macos-ax-client-fake-helper"
+path = "test-support/fake_ax_helper.rs"
+test = false
+bench = false

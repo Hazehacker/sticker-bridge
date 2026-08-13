@@ -1,0 +1,12 @@
+{
+  "bundle_id": "com.tencent.xinWeChat",
+  "version": "4.1.10",
+  "locale": "zh-Hans",
+  "ready_marker": { "role": "AXWindow", "labels": ["表情管理", "Manage Stickers"] },
+  "add_button": { "role": "AXButton", "labels": ["添加", "Add"] },
+  "file_field": { "role": "AXTextField", "labels": ["名称", "Name"] },
+  "open_button": { "role": "AXButton", "labels": ["打开", "Open"] },
+  "confirm_button": { "role": "AXButton", "labels": ["添加", "Add", "完成", "Done"] },
+  "completion_marker": { "role": "AXWindow", "labels": ["表情管理", "Manage Stickers"] },
+  "step_timeout_ms": 5000
+}
