@@ -39,12 +39,43 @@ fn reports_zero_qq_roots_as_ambiguous() {
 fn reports_multiple_qq_roots_as_ambiguous() {
     let root = tempdir().unwrap();
     for account in ["first-account", "second-account"] {
-        fs::create_dir_all(root.path().join(account).join("personal_emoji/Ori")).unwrap();
+        fs::create_dir_all(
+            root.path()
+                .join(account)
+                .join("nt_data/Emoji/personal_emoji/Ori"),
+        )
+        .unwrap();
     }
 
     assert!(matches!(
         discover_qq_personal_emoji(root.path()),
         Err(ScanError::AmbiguousQqRoots(2))
+    ));
+}
+
+#[test]
+fn rejects_ori_without_nt_data_and_emoji_ancestors() {
+    let root = tempdir().unwrap();
+    fs::create_dir_all(root.path().join("opaque/personal_emoji/Ori")).unwrap();
+
+    assert!(matches!(
+        discover_qq_personal_emoji(root.path()),
+        Err(ScanError::AmbiguousQqRoots(0))
+    ));
+}
+
+#[test]
+fn rejects_ori_with_a_broken_immediate_ancestor_chain() {
+    let root = tempdir().unwrap();
+    fs::create_dir_all(
+        root.path()
+            .join("opaque/nt_data/extra/Emoji/personal_emoji/Ori"),
+    )
+    .unwrap();
+
+    assert!(matches!(
+        discover_qq_personal_emoji(root.path()),
+        Err(ScanError::AmbiguousQqRoots(0))
     ));
 }
 
