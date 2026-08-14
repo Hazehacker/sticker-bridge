@@ -8,9 +8,12 @@ license.workspace = true
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+fs2.workspace = true
 image.workspace = true
 libc.workspace = true
 macos-ax-client = { path = "../macos-ax-client" }
+rustix.workspace = true
+same-file.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sticker-core = { path = "../sticker-core" }

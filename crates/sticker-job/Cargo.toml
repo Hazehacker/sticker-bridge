@@ -6,8 +6,13 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+hex.workspace = true
+libc.workspace = true
 macos-ax-client = { path = "../macos-ax-client" }
 rusqlite.workspace = true
+rustix.workspace = true
+same-file.workspace = true
+sha2.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sticker-core = { path = "../sticker-core" }

@@ -1,21 +1,307 @@
 use clap::{Parser, Subcommand, ValueEnum};
-use image::{Delay, DynamicImage, Frame, ImageFormat, Rgba, RgbaImage, codecs::gif::GifEncoder};
+use fs2::FileExt;
+use image::{
+    AnimationDecoder, Delay, DynamicImage, Frame, ImageFormat, Rgba, RgbaImage,
+    codecs::{gif::GifDecoder, gif::GifEncoder, webp::WebPDecoder},
+};
 use macos_ax_client::{Automation, AxClient, AxCommand, ImportError, WeChatProfile, import_one};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     env, fs,
-    io::{Cursor, Read, Write},
+    io::{BufReader, Cursor, Read, Write},
     path::{Component, Path, PathBuf},
 };
-use sticker_core::{ItemState, MediaFingerprint, fingerprint_bytes};
-use sticker_job::{BatchAutomation, JobRunner, JobStore};
+use sticker_core::{MediaFingerprint, fingerprint_bytes};
+use sticker_job::{BatchAutomation, JobRunner, JobStore, NewItem};
 use sticker_scan::{ScannedAsset, discover_qq_personal_emoji, scan_media_tree};
 use uuid::Uuid;
 use webp_animation::prelude::Encoder;
 
 const CANDIDATE_MAX_DIMENSION: u32 = 64;
 const CANDIDATE_MAX_BYTES: usize = 4_096;
+const REPORT_MARKER: &str = "<!-- sticker-poc-report schema=1 sanitized=true -->\n";
+const DIGIT_FONT: [[u8; 5]; 10] = [
+    [0b111, 0b101, 0b101, 0b101, 0b111],
+    [0b010, 0b110, 0b010, 0b010, 0b111],
+    [0b111, 0b001, 0b111, 0b100, 0b111],
+    [0b111, 0b001, 0b111, 0b001, 0b111],
+    [0b101, 0b101, 0b111, 0b001, 0b001],
+    [0b111, 0b100, 0b111, 0b001, 0b111],
+    [0b111, 0b100, 0b111, 0b101, 0b111],
+    [0b111, 0b001, 0b001, 0b001, 0b001],
+    [0b111, 0b101, 0b111, 0b101, 0b111],
+    [0b111, 0b101, 0b111, 0b001, 0b111],
+];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FixtureKind {
+    OpaquePng,
+    TransparentPng,
+    AnimatedGif,
+    AnimatedWebp,
+    StaticWebp { transparent: bool },
+    Duplicate,
+    Corrupt,
+    CandidateDimension,
+    CandidateBytes,
+}
+
+#[derive(Clone, Copy)]
+struct FixtureSpec {
+    directory: &'static str,
+    name: &'static str,
+    class: &'static str,
+    index: usize,
+    kind: FixtureKind,
+}
+
+macro_rules! fixture {
+    ($directory:literal, $name:literal, $class:literal, $index:literal, $kind:expr) => {
+        FixtureSpec {
+            directory: $directory,
+            name: $name,
+            class: $class,
+            index: $index,
+            kind: $kind,
+        }
+    };
+}
+
+const FIXTURE_CONTRACT: [FixtureSpec; 34] = [
+    fixture!(
+        "importable",
+        "opaque-00.png",
+        "unique_valid",
+        0,
+        FixtureKind::OpaquePng
+    ),
+    fixture!(
+        "importable",
+        "opaque-01.png",
+        "unique_valid",
+        1,
+        FixtureKind::OpaquePng
+    ),
+    fixture!(
+        "importable",
+        "opaque-02.png",
+        "unique_valid",
+        2,
+        FixtureKind::OpaquePng
+    ),
+    fixture!(
+        "importable",
+        "opaque-03.png",
+        "unique_valid",
+        3,
+        FixtureKind::OpaquePng
+    ),
+    fixture!(
+        "importable",
+        "opaque-04.png",
+        "unique_valid",
+        4,
+        FixtureKind::OpaquePng
+    ),
+    fixture!(
+        "importable",
+        "opaque-05.png",
+        "unique_valid",
+        5,
+        FixtureKind::OpaquePng
+    ),
+    fixture!(
+        "importable",
+        "opaque-06.png",
+        "unique_valid",
+        6,
+        FixtureKind::OpaquePng
+    ),
+    fixture!(
+        "importable",
+        "opaque-07.png",
+        "unique_valid",
+        7,
+        FixtureKind::OpaquePng
+    ),
+    fixture!(
+        "importable",
+        "opaque-08.png",
+        "unique_valid",
+        8,
+        FixtureKind::OpaquePng
+    ),
+    fixture!(
+        "importable",
+        "opaque-09.png",
+        "unique_valid",
+        9,
+        FixtureKind::OpaquePng
+    ),
+    fixture!(
+        "importable",
+        "transparent-10.png",
+        "unique_valid",
+        10,
+        FixtureKind::TransparentPng
+    ),
+    fixture!(
+        "importable",
+        "transparent-11.png",
+        "unique_valid",
+        11,
+        FixtureKind::TransparentPng
+    ),
+    fixture!(
+        "importable",
+        "transparent-12.png",
+        "unique_valid",
+        12,
+        FixtureKind::TransparentPng
+    ),
+    fixture!(
+        "importable",
+        "transparent-13.png",
+        "unique_valid",
+        13,
+        FixtureKind::TransparentPng
+    ),
+    fixture!(
+        "importable",
+        "transparent-14.png",
+        "unique_valid",
+        14,
+        FixtureKind::TransparentPng
+    ),
+    fixture!(
+        "importable",
+        "transparent-15.png",
+        "unique_valid",
+        15,
+        FixtureKind::TransparentPng
+    ),
+    fixture!(
+        "importable",
+        "animated-16.gif",
+        "unique_valid",
+        16,
+        FixtureKind::AnimatedGif
+    ),
+    fixture!(
+        "importable",
+        "animated-17.gif",
+        "unique_valid",
+        17,
+        FixtureKind::AnimatedGif
+    ),
+    fixture!(
+        "importable",
+        "animated-18.gif",
+        "unique_valid",
+        18,
+        FixtureKind::AnimatedGif
+    ),
+    fixture!(
+        "importable",
+        "animated-19.gif",
+        "unique_valid",
+        19,
+        FixtureKind::AnimatedGif
+    ),
+    fixture!(
+        "importable",
+        "animated-20.gif",
+        "unique_valid",
+        20,
+        FixtureKind::AnimatedGif
+    ),
+    fixture!(
+        "importable",
+        "animated-21.gif",
+        "unique_valid",
+        21,
+        FixtureKind::AnimatedGif
+    ),
+    fixture!(
+        "importable",
+        "animated-22.webp",
+        "unique_valid",
+        22,
+        FixtureKind::AnimatedWebp
+    ),
+    fixture!(
+        "importable",
+        "animated-23.webp",
+        "unique_valid",
+        23,
+        FixtureKind::AnimatedWebp
+    ),
+    fixture!(
+        "importable",
+        "animated-24.webp",
+        "unique_valid",
+        24,
+        FixtureKind::AnimatedWebp
+    ),
+    fixture!(
+        "importable",
+        "animated-25.webp",
+        "unique_valid",
+        25,
+        FixtureKind::AnimatedWebp
+    ),
+    fixture!(
+        "importable",
+        "static-26.webp",
+        "unique_valid",
+        26,
+        FixtureKind::StaticWebp { transparent: true }
+    ),
+    fixture!(
+        "importable",
+        "static-27.webp",
+        "unique_valid",
+        27,
+        FixtureKind::StaticWebp { transparent: false }
+    ),
+    fixture!(
+        "importable",
+        "static-28.webp",
+        "unique_valid",
+        28,
+        FixtureKind::StaticWebp { transparent: true }
+    ),
+    fixture!(
+        "importable",
+        "static-29.webp",
+        "unique_valid",
+        29,
+        FixtureKind::StaticWebp { transparent: false }
+    ),
+    fixture!(
+        "duplicate",
+        "duplicate-of-opaque-00.png",
+        "strict_duplicate",
+        0,
+        FixtureKind::Duplicate
+    ),
+    fixture!("corrupt", "corrupt.png", "corrupt", 0, FixtureKind::Corrupt),
+    fixture!(
+        "candidate-oversize",
+        "candidate-dimension-over.png",
+        "candidate_oversize",
+        30,
+        FixtureKind::CandidateDimension
+    ),
+    fixture!(
+        "candidate-oversize",
+        "candidate-bytes-over.gif",
+        "candidate_oversize",
+        31,
+        FixtureKind::CandidateBytes
+    ),
+];
 
 #[derive(Parser)]
 #[command(name = "sticker-poc", disable_help_subcommand = true)]
@@ -85,6 +371,8 @@ enum Command {
         output: PathBuf,
         #[arg(long)]
         sanitized: bool,
+        #[arg(long)]
+        force: bool,
     },
 }
 
@@ -98,6 +386,15 @@ enum ProfileStage {
 
 #[derive(Debug)]
 struct CliError(&'static str);
+
+struct JobLock {
+    _file: fs::File,
+}
+
+struct JobAssets {
+    staged: PathBuf,
+    snapshots: PathBuf,
+}
 
 type CliResult<T> = Result<T, CliError>;
 
@@ -155,7 +452,8 @@ fn execute(command: Command) -> CliResult<()> {
             db,
             output,
             sanitized,
-        } => report(&db, &output, sanitized),
+            force,
+        } => report(&db, &output, sanitized, force),
     }
 }
 
@@ -171,7 +469,7 @@ struct Manifest {
     files: Vec<ManifestFile>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct ManifestFile {
     name: String,
     class: String,
@@ -193,77 +491,41 @@ fn generate_fixtures(output: &Path, valid_count: usize) -> CliResult<()> {
     for class in ["duplicate", "corrupt", "candidate-oversize"] {
         fs::create_dir(output.join(class)).map_err(|_| CliError("E_FIXTURE_WRITE"))?;
     }
-    let mut files = Vec::new();
-    let mut first_png = Vec::new();
-    for index in 0..30 {
-        let (name, bytes) = if index < 10 {
-            (
-                format!("opaque-{index:02}.png"),
-                encode_static(index, false, ImageFormat::Png)?,
-            )
-        } else if index < 16 {
-            (
-                format!("transparent-{index:02}.png"),
-                encode_static(index, true, ImageFormat::Png)?,
-            )
-        } else if index < 22 {
-            (format!("animated-{index:02}.gif"), encode_gif(index)?)
-        } else if index < 26 {
-            (
-                format!("animated-{index:02}.webp"),
-                encode_animated_webp(index)?,
-            )
-        } else {
-            (
-                format!("static-{index:02}.webp"),
-                encode_static(index, index % 2 == 0, ImageFormat::WebP)?,
-            )
+    let mut first_png = None;
+    for spec in FIXTURE_CONTRACT {
+        let bytes = match spec.kind {
+            FixtureKind::OpaquePng => encode_static(spec.index, false, ImageFormat::Png)?,
+            FixtureKind::TransparentPng => encode_static(spec.index, true, ImageFormat::Png)?,
+            FixtureKind::AnimatedGif => encode_gif(spec.index)?,
+            FixtureKind::AnimatedWebp => encode_animated_webp(spec.index)?,
+            FixtureKind::StaticWebp { transparent } => {
+                encode_static(spec.index, transparent, ImageFormat::WebP)?
+            }
+            FixtureKind::Duplicate => first_png.clone().ok_or(CliError("E_FIXTURE_WRITE"))?,
+            FixtureKind::Corrupt => b"not an image".to_vec(),
+            FixtureKind::CandidateDimension => {
+                let mut bytes = Vec::new();
+                DynamicImage::ImageRgba8(draw_image(
+                    spec.index,
+                    false,
+                    CANDIDATE_MAX_DIMENSION + 1,
+                ))
+                .write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png)
+                .map_err(|_| CliError("E_FIXTURE_WRITE"))?;
+                bytes
+            }
+            FixtureKind::CandidateBytes => {
+                let mut bytes = encode_gif(spec.index)?;
+                bytes.resize(CANDIDATE_MAX_BYTES + 1, 0);
+                bytes
+            }
         };
-        if index == 0 {
-            first_png = bytes.clone();
+        if spec.index == 0 && spec.kind == FixtureKind::OpaquePng {
+            first_png = Some(bytes.clone());
         }
-        atomic_write(&output.join("importable").join(&name), &bytes)?;
-        files.push(ManifestFile {
-            name,
-            class: "unique_valid".into(),
-        });
+        atomic_write(&output.join(spec.directory).join(spec.name), &bytes)?;
     }
-    atomic_write(
-        &output.join("duplicate/duplicate-of-opaque-00.png"),
-        &first_png,
-    )?;
-    files.push(ManifestFile {
-        name: "duplicate-of-opaque-00.png".into(),
-        class: "strict_duplicate".into(),
-    });
-    atomic_write(&output.join("corrupt/corrupt.png"), b"not an image")?;
-    files.push(ManifestFile {
-        name: "corrupt.png".into(),
-        class: "corrupt".into(),
-    });
-    let oversize = draw_image(30, false, CANDIDATE_MAX_DIMENSION + 1);
-    let mut bytes = Vec::new();
-    DynamicImage::ImageRgba8(oversize)
-        .write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png)
-        .map_err(|_| CliError("E_FIXTURE_WRITE"))?;
-    atomic_write(
-        &output.join("candidate-oversize/candidate-dimension-over.png"),
-        &bytes,
-    )?;
-    files.push(ManifestFile {
-        name: "candidate-dimension-over.png".into(),
-        class: "candidate_oversize".into(),
-    });
-    let mut huge_gif = encode_gif(31)?;
-    huge_gif.resize(CANDIDATE_MAX_BYTES + 1, 0);
-    atomic_write(
-        &output.join("candidate-oversize/candidate-bytes-over.gif"),
-        &huge_gif,
-    )?;
-    files.push(ManifestFile {
-        name: "candidate-bytes-over.gif".into(),
-        class: "candidate_oversize".into(),
-    });
+    let files = expected_manifest_files();
     let manifest = Manifest {
         fixture_thresholds_are_candidate_only: true,
         candidate_max_dimension: CANDIDATE_MAX_DIMENSION,
@@ -277,6 +539,16 @@ fn generate_fixtures(output: &Path, valid_count: usize) -> CliResult<()> {
     atomic_json(&output.join("manifest.json"), &manifest)?;
     println!("generated=34");
     Ok(())
+}
+
+fn expected_manifest_files() -> Vec<ManifestFile> {
+    FIXTURE_CONTRACT
+        .iter()
+        .map(|spec| ManifestFile {
+            name: spec.name.into(),
+            class: spec.class.into(),
+        })
+        .collect()
 }
 
 fn draw_image(index: usize, transparent: bool, dimension: u32) -> RgbaImage {
@@ -305,19 +577,7 @@ fn draw_image_variant(
 
 fn draw_digit(image: &mut RgbaImage, x0: u32, y0: u32, digit: usize) {
     // Built-in 3x5 decimal glyphs keep fixtures human-identifiable without assets.
-    const FONT: [[u8; 5]; 10] = [
-        [0b111, 0b101, 0b101, 0b101, 0b111],
-        [0b010, 0b110, 0b010, 0b010, 0b111],
-        [0b111, 0b001, 0b111, 0b100, 0b111],
-        [0b111, 0b001, 0b111, 0b001, 0b111],
-        [0b101, 0b101, 0b111, 0b001, 0b001],
-        [0b111, 0b100, 0b111, 0b001, 0b111],
-        [0b111, 0b100, 0b111, 0b101, 0b111],
-        [0b111, 0b001, 0b001, 0b001, 0b001],
-        [0b111, 0b101, 0b111, 0b101, 0b111],
-        [0b111, 0b101, 0b111, 0b001, 0b111],
-    ];
-    for (row, bits) in FONT[digit].into_iter().enumerate() {
+    for (row, bits) in DIGIT_FONT[digit].into_iter().enumerate() {
         for column in 0..3 {
             if bits & (1 << (2 - column)) == 0 {
                 continue;
@@ -348,9 +608,15 @@ fn encode_gif(index: usize) -> CliResult<Vec<u8>> {
     {
         let mut encoder = GifEncoder::new(&mut bytes);
         for offset in 0..2 {
+            let mut image = draw_image_variant(index, false, 32, offset);
+            for y in 0..4 {
+                for x in 28..32 {
+                    image.get_pixel_mut(x, y)[3] = 0;
+                }
+            }
             encoder
                 .encode_frame(Frame::from_parts(
-                    draw_image_variant(index, true, 32, offset),
+                    image,
                     0,
                     0,
                     Delay::from_numer_denom_ms(100, 1),
@@ -391,10 +657,11 @@ fn preflight_fixtures(input: &Path) -> CliResult<()> {
         || manifest.corrupt != 1
         || manifest.candidate_oversize != 2
         || manifest.files.len() != 34
+        || manifest.files != expected_manifest_files()
     {
         return Err(CliError("E_PREFLIGHT"));
     }
-    validate_fixture_layout(&input, &manifest)?;
+    validate_fixture_layout(&input)?;
     let mut hashes: HashMap<String, usize> = HashMap::new();
     let mut opaque_png = 0;
     let mut transparent_png = 0;
@@ -405,78 +672,62 @@ fn preflight_fixtures(input: &Path) -> CliResult<()> {
     let mut dimension_oversize = 0;
     let mut bytes_oversize = 0;
     let mut first_png_bytes = None;
-    for entry in &manifest.files {
-        if Path::new(&entry.name).components().count() != 1
-            || !matches!(
-                Path::new(&entry.name).components().next(),
-                Some(Component::Normal(_))
-            )
-        {
-            return Err(CliError("E_PREFLIGHT"));
-        }
-        let directory = match entry.class.as_str() {
-            "unique_valid" => "importable",
-            "strict_duplicate" => "duplicate",
-            "corrupt" => "corrupt",
-            "candidate_oversize" => "candidate-oversize",
-            _ => return Err(CliError("E_PREFLIGHT")),
-        };
-        let class_root = safe_child(&input, directory)?;
-        let path = safe_child(&class_root, &entry.name)?;
+    for spec in FIXTURE_CONTRACT {
+        let class_root = safe_child(&input, spec.directory)?;
+        let path = safe_child(&class_root, spec.name)?;
         let bytes = fs::read(path).map_err(|_| CliError("E_PREFLIGHT"))?;
         let fingerprint = match fingerprint_bytes(&bytes) {
             Ok(value) => value,
-            Err(_) if entry.class == "corrupt" => {
+            Err(_) if spec.kind == FixtureKind::Corrupt => {
                 corrupt += 1;
                 continue;
             }
             Err(_) => return Err(CliError("E_PREFLIGHT")),
         };
-        match entry.class.as_str() {
-            "unique_valid" => {
+        validate_fixture_visual(spec, &bytes, &fingerprint)?;
+        match spec.kind {
+            FixtureKind::OpaquePng
+            | FixtureKind::TransparentPng
+            | FixtureKind::AnimatedGif
+            | FixtureKind::AnimatedWebp
+            | FixtureKind::StaticWebp { .. } => {
                 if fingerprint.width > manifest.candidate_max_dimension
                     || fingerprint.height > manifest.candidate_max_dimension
                     || bytes.len() > manifest.candidate_max_bytes
                 {
                     return Err(CliError("E_PREFLIGHT"));
                 }
-                match (fingerprint.format.as_str(), fingerprint.frame_count) {
-                    ("png", 1) => {
-                        let image = image::load_from_memory(&bytes)
-                            .map_err(|_| CliError("E_PREFLIGHT"))?
-                            .to_rgba8();
-                        if image.pixels().any(|pixel| pixel[3] < 255) {
-                            transparent_png += 1;
-                        } else {
-                            opaque_png += 1;
-                        }
-                        if entry.name == "opaque-00.png" {
+                match spec.kind {
+                    FixtureKind::OpaquePng => {
+                        opaque_png += 1;
+                        if spec.index == 0 {
                             first_png_bytes = Some(bytes.clone());
                         }
                     }
-                    ("gif", 2) => animated_gif += 1,
-                    ("webp", 2) => animated_webp += 1,
-                    ("webp", 1) => static_webp += 1,
-                    _ => return Err(CliError("E_PREFLIGHT")),
+                    FixtureKind::TransparentPng => transparent_png += 1,
+                    FixtureKind::AnimatedGif => animated_gif += 1,
+                    FixtureKind::AnimatedWebp => animated_webp += 1,
+                    FixtureKind::StaticWebp { .. } => static_webp += 1,
+                    _ => unreachable!(),
                 }
                 if hashes.insert(fingerprint.sha256, 1).is_some() {
                     return Err(CliError("E_PREFLIGHT"));
                 }
             }
-            "strict_duplicate" => {
+            FixtureKind::Duplicate => {
                 if first_png_bytes.as_deref() != Some(bytes.as_slice()) {
                     return Err(CliError("E_PREFLIGHT"));
                 }
             }
-            "candidate_oversize" => {
+            FixtureKind::CandidateDimension | FixtureKind::CandidateBytes => {
                 let dimension = fingerprint.width > manifest.candidate_max_dimension
                     || fingerprint.height > manifest.candidate_max_dimension;
                 let byte_size = bytes.len() > manifest.candidate_max_bytes;
-                match entry.name.as_str() {
-                    "candidate-dimension-over.png" if dimension && !byte_size => {
+                match spec.kind {
+                    FixtureKind::CandidateDimension if dimension && !byte_size => {
                         dimension_oversize += 1
                     }
-                    "candidate-bytes-over.gif" if byte_size && !dimension => bytes_oversize += 1,
+                    FixtureKind::CandidateBytes if byte_size && !dimension => bytes_oversize += 1,
                     _ => return Err(CliError("E_PREFLIGHT")),
                 }
             }
@@ -505,7 +756,126 @@ fn preflight_fixtures(input: &Path) -> CliResult<()> {
     Ok(())
 }
 
-fn validate_fixture_layout(input: &Path, manifest: &Manifest) -> CliResult<()> {
+fn validate_fixture_visual(
+    spec: FixtureSpec,
+    bytes: &[u8],
+    fingerprint: &MediaFingerprint,
+) -> CliResult<()> {
+    let (format, frame_count, dimension, transparent) = match spec.kind {
+        FixtureKind::OpaquePng => ("png", 1, 32, false),
+        FixtureKind::TransparentPng => ("png", 1, 32, true),
+        FixtureKind::AnimatedGif => ("gif", 2, 32, true),
+        FixtureKind::AnimatedWebp => ("webp", 2, 32, true),
+        FixtureKind::StaticWebp { transparent } => ("webp", 1, 32, transparent),
+        FixtureKind::Duplicate => ("png", 1, 32, false),
+        FixtureKind::CandidateDimension => ("png", 1, CANDIDATE_MAX_DIMENSION + 1, false),
+        FixtureKind::CandidateBytes => ("gif", 2, 32, true),
+        FixtureKind::Corrupt => return Err(CliError("E_PREFLIGHT")),
+    };
+    if fingerprint.format != format
+        || fingerprint.frame_count != frame_count
+        || fingerprint.width != dimension
+        || fingerprint.height != dimension
+    {
+        return Err(CliError("E_PREFLIGHT"));
+    }
+    let frames = decode_fixture_frames(spec.kind, bytes)?;
+    if frames.len() != frame_count {
+        return Err(CliError("E_PREFLIGHT"));
+    }
+    for (variant, frame) in frames.iter().enumerate() {
+        if frame.width() != dimension || frame.height() != dimension {
+            return Err(CliError("E_PREFLIGHT"));
+        }
+        let has_transparency = frame.pixels().any(|pixel| pixel[3] < 255);
+        if has_transparency != transparent {
+            return Err(CliError("E_PREFLIGHT"));
+        }
+        validate_number_and_color(frame, spec.index, variant, spec.kind)?;
+    }
+    if frame_count == 2 && frames[0].as_raw() == frames[1].as_raw() {
+        return Err(CliError("E_PREFLIGHT"));
+    }
+    Ok(())
+}
+
+fn decode_fixture_frames(kind: FixtureKind, bytes: &[u8]) -> CliResult<Vec<RgbaImage>> {
+    let frames = match kind {
+        FixtureKind::AnimatedGif | FixtureKind::CandidateBytes => {
+            GifDecoder::new(BufReader::new(Cursor::new(bytes)))
+                .map_err(|_| CliError("E_PREFLIGHT"))?
+                .into_frames()
+                .collect_frames()
+                .map_err(|_| CliError("E_PREFLIGHT"))?
+        }
+        FixtureKind::AnimatedWebp => WebPDecoder::new(BufReader::new(Cursor::new(bytes)))
+            .map_err(|_| CliError("E_PREFLIGHT"))?
+            .into_frames()
+            .collect_frames()
+            .map_err(|_| CliError("E_PREFLIGHT"))?,
+        _ => {
+            return image::load_from_memory(bytes)
+                .map(|image| vec![image.to_rgba8()])
+                .map_err(|_| CliError("E_PREFLIGHT"));
+        }
+    };
+    Ok(frames.into_iter().map(Frame::into_buffer).collect())
+}
+
+fn validate_number_and_color(
+    frame: &RgbaImage,
+    index: usize,
+    variant: usize,
+    kind: FixtureKind,
+) -> CliResult<()> {
+    let alpha = match kind {
+        FixtureKind::TransparentPng
+        | FixtureKind::AnimatedWebp
+        | FixtureKind::StaticWebp { transparent: true } => 150,
+        FixtureKind::AnimatedGif | FixtureKind::CandidateBytes => 255,
+        _ => 255,
+    };
+    let expected = Rgba([
+        ((index * 53 + variant * 17) % 251) as u8,
+        ((index * 97 + 31 + variant * 29) % 251) as u8,
+        ((index * 149 + 17 + variant * 43) % 251) as u8,
+        alpha,
+    ]);
+    let actual = frame.get_pixel(0, 0);
+    if actual
+        .0
+        .into_iter()
+        .zip(expected.0)
+        .any(|(left, right)| left.abs_diff(right) > 28)
+    {
+        return Err(CliError("E_PREFLIGHT"));
+    }
+    for y in 11..21 {
+        for x in 7..24 {
+            let pixel = frame.get_pixel(x, y);
+            let white = pixel[0] >= 220 && pixel[1] >= 220 && pixel[2] >= 220 && pixel[3] >= 220;
+            if white != glyph_pixel(index, x, y) {
+                return Err(CliError("E_PREFLIGHT"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn glyph_pixel(index: usize, x: u32, y: u32) -> bool {
+    for (position, digit) in [index / 10 % 10, index % 10].into_iter().enumerate() {
+        let x0 = 7 + position as u32 * 11;
+        if !(x0..x0 + 6).contains(&x) || !(11..21).contains(&y) {
+            continue;
+        }
+        let column = (x - x0) / 2;
+        let row = ((y - 11) / 2) as usize;
+        return DIGIT_FONT[digit][row] & (1 << (2 - column)) != 0;
+    }
+    false
+}
+
+fn validate_fixture_layout(input: &Path) -> CliResult<()> {
     let expected_root: HashSet<&str> = [
         "manifest.json",
         "importable",
@@ -528,17 +898,16 @@ fn validate_fixture_layout(input: &Path, manifest: &Manifest) -> CliResult<()> {
         return Err(CliError("E_PREFLIGHT"));
     }
 
-    for (directory, class, expected_count) in [
-        ("importable", "unique_valid", 30),
-        ("duplicate", "strict_duplicate", 1),
-        ("corrupt", "corrupt", 1),
-        ("candidate-oversize", "candidate_oversize", 2),
+    for (directory, expected_count) in [
+        ("importable", 30),
+        ("duplicate", 1),
+        ("corrupt", 1),
+        ("candidate-oversize", 2),
     ] {
-        let expected: HashSet<&str> = manifest
-            .files
+        let expected: HashSet<&str> = FIXTURE_CONTRACT
             .iter()
-            .filter(|entry| entry.class == class)
-            .map(|entry| entry.name.as_str())
+            .filter(|spec| spec.directory == directory)
+            .map(|spec| spec.name)
             .collect();
         let actual = directory_entries(&input.join(directory))?;
         if expected.len() != expected_count
@@ -603,7 +972,7 @@ fn write_scan(root: &Path, output: &Path, qq: bool) -> CliResult<()> {
     };
     let assets = scan_media_tree(&scan_root)
         .map_err(|_| CliError(if qq { "E_QQ_SCAN" } else { "E_WECHAT_SCAN" }))?;
-    atomic_json(&output, &public_snapshot(assets))?;
+    atomic_json_create_new(&output, &public_snapshot(assets))?;
     println!("scan_complete");
     Ok(())
 }
@@ -678,6 +1047,7 @@ fn run_batch(
         return Err(CliError("E_INVALID_ARGS"));
     }
     let db = safe_output_file(db, false)?;
+    let _lock = JobLock::acquire(&db)?;
     match fs::symlink_metadata(&db) {
         Ok(_) => return Err(CliError("E_JOB_DB_EXISTS")),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -693,38 +1063,153 @@ fn run_batch(
         .canonicalize()
         .map_err(|_| CliError("E_QQ_SCAN"))?;
     let wechat_root = safe_input_dir(wechat_root)?;
-    let db_parent = db.parent().ok_or(CliError("E_OUTPUT_PATH"))?;
-    fs::create_dir_all(db_parent).map_err(|_| CliError("E_JOB_DB"))?;
-    reject_symlink_components(db_parent)?;
-    let staged_assets = stage_source_assets(source.assets, &qq_media, &db_parent.join("staged"))?;
+    let job_assets = create_job_assets(&db)?;
+    let staged_assets = stage_source_assets(source.assets, &qq_media, &job_assets.staged)?;
+    validate_staged_set(&job_assets.staged, &staged_assets)?;
     let (profile, client) = profile_check(profile_path, ProfileStage::Ready)?;
-    let store = JobStore::open(&db).map_err(|_| CliError("E_JOB_DB"))?;
-    for (fingerprint, staged) in staged_assets {
-        store
-            .create_item(
-                &fingerprint.sha256,
-                staged.to_str().ok_or(CliError("E_QQ_SCAN"))?,
-                ItemState::Queued,
-            )
-            .map_err(|_| CliError("E_JOB_DB"))?;
-    }
-    let snapshots = db
-        .parent()
-        .ok_or(CliError("E_OUTPUT_PATH"))?
-        .join("snapshots");
+    let items: Vec<NewItem> = staged_assets
+        .into_iter()
+        .map(|(fingerprint, staged)| {
+            Ok(NewItem {
+                source_sha256: fingerprint.sha256,
+                staged_path: staged.to_str().ok_or(CliError("E_STAGING"))?.to_owned(),
+            })
+        })
+        .collect::<CliResult<_>>()?;
+    let store = JobStore::initialize(&db, &items).map_err(|_| CliError("E_JOB_DB"))?;
     let mut automation = LiveAutomation {
         client,
         profile,
         wechat_root: &wechat_root,
     };
-    let exit = JobRunner::new(&store, snapshots, &mut automation)
+    let exit = JobRunner::new(&store, job_assets.snapshots, &mut automation)
         .run(stop_after)
         .map_err(map_runner)?;
     match exit {
         sticker_job::BatchExit::Complete => println!("batch_complete"),
         sticker_job::BatchExit::StoppedAfter(count) => println!("batch_stopped_after={count}"),
+        sticker_job::BatchExit::Incomplete { .. } => return Err(CliError("E_BATCH_INCOMPLETE")),
+        sticker_job::BatchExit::FinishedWithFailures { .. } => {
+            return Err(CliError("E_BATCH_FAILURES"));
+        }
     }
     Ok(())
+}
+
+fn job_assets_root(db: &Path) -> PathBuf {
+    db.with_extension(format!(
+        "{}.assets",
+        db.extension()
+            .and_then(|extension| extension.to_str())
+            .unwrap_or("job")
+    ))
+}
+
+fn job_lock_path(db: &Path) -> PathBuf {
+    db.with_extension(format!(
+        "{}.lock",
+        db.extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or("job")
+    ))
+}
+
+fn create_job_assets(db: &Path) -> CliResult<JobAssets> {
+    let root = job_assets_root(db);
+    reject_symlink_components(&root)?;
+    let root_exists = match fs::symlink_metadata(&root) {
+        Ok(metadata) if private_directory(&metadata) => true,
+        Ok(_) => return Err(CliError("E_JOB_ASSETS")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(_) => return Err(CliError("E_JOB_ASSETS")),
+    };
+    if !root_exists {
+        create_private_dir(&root).map_err(|_| CliError("E_JOB_ASSETS"))?;
+    }
+    let staged = root.join("staged");
+    let snapshots = root.join("snapshots");
+    for child in [&staged, &snapshots] {
+        reject_symlink_components(child).map_err(|_| CliError("E_JOB_ASSETS"))?;
+        match fs::symlink_metadata(child) {
+            Ok(metadata) if private_directory(&metadata) => {}
+            Ok(_) => return Err(CliError("E_JOB_ASSETS")),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                create_private_dir(child).map_err(|_| CliError("E_JOB_ASSETS"))?;
+            }
+            Err(_) => return Err(CliError("E_JOB_ASSETS")),
+        }
+    }
+    open_job_assets(db)
+}
+
+fn validate_staged_set(
+    staged_dir: &Path,
+    staged_assets: &[(MediaFingerprint, PathBuf)],
+) -> CliResult<()> {
+    let expected = staged_assets
+        .iter()
+        .map(|(_, path)| {
+            path.file_name()
+                .map(ToOwned::to_owned)
+                .ok_or(CliError("E_STAGING"))
+        })
+        .collect::<CliResult<std::collections::BTreeSet<_>>>()?;
+    let mut actual = std::collections::BTreeSet::new();
+    for entry in fs::read_dir(staged_dir).map_err(|_| CliError("E_STAGING"))? {
+        let entry = entry.map_err(|_| CliError("E_STAGING"))?;
+        let file_type = entry.file_type().map_err(|_| CliError("E_STAGING"))?;
+        if !file_type.is_file() || file_type.is_symlink() || !actual.insert(entry.file_name()) {
+            return Err(CliError("E_STAGING"));
+        }
+    }
+    if actual != expected {
+        return Err(CliError("E_STAGING"));
+    }
+    Ok(())
+}
+
+fn open_job_assets(db: &Path) -> CliResult<JobAssets> {
+    let root = job_assets_root(db);
+    let staged = root.join("staged");
+    let snapshots = root.join("snapshots");
+    for directory in [&root, &staged, &snapshots] {
+        reject_symlink_components(directory).map_err(|_| CliError("E_JOB_ASSETS"))?;
+        let metadata = fs::symlink_metadata(directory).map_err(|_| CliError("E_JOB_ASSETS"))?;
+        if !private_directory(&metadata) {
+            return Err(CliError("E_JOB_ASSETS"));
+        }
+    }
+    Ok(JobAssets { staged, snapshots })
+}
+
+fn create_private_dir(path: &Path) -> std::io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+fn private_directory(metadata: &fs::Metadata) -> bool {
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o777 != 0o700 {
+            return false;
+        }
+    }
+    true
 }
 
 fn stage_source_assets(
@@ -734,6 +1219,7 @@ fn stage_source_assets(
 ) -> CliResult<Vec<(MediaFingerprint, PathBuf)>> {
     ensure_staged_dir(staged_dir)?;
     let mut staged_assets = Vec::with_capacity(assets.len());
+    let mut seen_content = HashMap::<String, MediaFingerprint>::new();
     for asset in assets {
         let source = safe_relative_join(qq_media, &asset.relative_path)?;
         let bytes = fs::read(source).map_err(|_| CliError("E_SOURCE_CHANGED"))?;
@@ -741,6 +1227,13 @@ fn stage_source_assets(
         if fingerprint != asset.fingerprint {
             return Err(CliError("E_SOURCE_CHANGED"));
         }
+        if let Some(previous) = seen_content.get(&fingerprint.sha256) {
+            if previous != &fingerprint {
+                return Err(CliError("E_SOURCE_CHANGED"));
+            }
+            continue;
+        }
+        seen_content.insert(fingerprint.sha256.clone(), fingerprint.clone());
         let extension = media_extension(&fingerprint)?;
         let staged_path = staged_dir.join(format!("{}.{}", fingerprint.sha256, extension));
         match fs::symlink_metadata(&staged_path) {
@@ -757,22 +1250,36 @@ fn stage_source_assets(
 }
 
 fn atomic_stage_write(path: &Path, bytes: &[u8]) -> CliResult<()> {
+    atomic_stage_write_with_after_publish(path, bytes, || {})
+}
+
+fn atomic_stage_write_with_after_publish(
+    path: &Path,
+    bytes: &[u8],
+    after_publish: impl FnOnce(),
+) -> CliResult<()> {
     let parent = path.parent().ok_or(CliError("E_STAGING"))?;
     reject_symlink_components(parent)?;
     let temporary = parent.join(format!(".staging-{}.tmp", Uuid::new_v4()));
     let result = (|| -> std::io::Result<()> {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)?;
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temporary)?;
         file.write_all(bytes)?;
         file.sync_all()?;
-        match fs::hard_link(&temporary, path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error),
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(fs::Permissions::from_mode(0o400))?;
         }
-        fs::remove_file(&temporary)?;
+        file.sync_all()?;
+        publish_no_replace(&temporary, path)?;
+        after_publish();
         fs::File::open(parent)?.sync_all()?;
         Ok(())
     })();
@@ -785,10 +1292,10 @@ fn atomic_stage_write(path: &Path, bytes: &[u8]) -> CliResult<()> {
 fn ensure_staged_dir(path: &Path) -> CliResult<()> {
     reject_symlink_components(path)?;
     match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => Ok(()),
+        Ok(metadata) if private_directory(&metadata) => Ok(()),
         Ok(_) => Err(CliError("E_STAGING")),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            fs::create_dir(path).map_err(|_| CliError("E_STAGING"))
+            create_private_dir(path).map_err(|_| CliError("E_STAGING"))
         }
         Err(_) => Err(CliError("E_STAGING")),
     }
@@ -822,8 +1329,8 @@ fn read_stage_no_follow(path: &Path) -> CliResult<(Vec<u8>, MediaFingerprint)> {
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::MetadataExt;
-        if metadata.nlink() != 1 {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if metadata.nlink() != 1 || metadata.permissions().mode() & 0o777 != 0o400 {
             return Err(CliError("E_STAGING"));
         }
     }
@@ -838,8 +1345,12 @@ fn read_stage_no_follow(path: &Path) -> CliResult<(Vec<u8>, MediaFingerprint)> {
     let opened_metadata = file.metadata().map_err(|_| CliError("E_STAGING"))?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::MetadataExt;
-        if opened_metadata.nlink() != 1 {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if opened_metadata.nlink() != 1
+            || opened_metadata.permissions().mode() & 0o777 != 0o400
+            || opened_metadata.dev() != metadata.dev()
+            || opened_metadata.ino() != metadata.ino()
+        {
             return Err(CliError("E_STAGING"));
         }
     }
@@ -854,40 +1365,77 @@ fn read_stage_no_follow(path: &Path) -> CliResult<(Vec<u8>, MediaFingerprint)> {
 }
 
 fn resume_batch(
-    qq_root: &Path,
+    _qq_root: &Path,
     wechat_root: &Path,
     profile_path: &Path,
     db: &Path,
 ) -> CliResult<()> {
     let db = safe_output_file(db, false)?;
+    let _lock = JobLock::acquire(&db)?;
     if !db.is_file() {
         return Err(CliError("E_JOB_DB_NOT_FOUND"));
     }
-    let _qq_media = discover_qq_personal_emoji(qq_root)
-        .map_err(|_| CliError("E_QQ_SCAN"))?
-        .canonicalize()
-        .map_err(|_| CliError("E_QQ_SCAN"))?;
     let wechat_root = safe_input_dir(wechat_root)?;
+    let job_assets = open_job_assets(&db)?;
     let store = JobStore::open_existing(&db).map_err(|_| CliError("E_JOB_DB"))?;
-    validate_job_sources(
-        &store,
-        &db.parent().ok_or(CliError("E_OUTPUT_PATH"))?.join("staged"),
-    )?;
+    validate_job_sources(&store, &job_assets.staged)?;
     let (profile, client) = profile_check(profile_path, ProfileStage::Ready)?;
-    let snapshots = db
-        .parent()
-        .ok_or(CliError("E_OUTPUT_PATH"))?
-        .join("snapshots");
     let mut automation = LiveAutomation {
         client,
         profile,
         wechat_root: &wechat_root,
     };
-    JobRunner::new(&store, snapshots, &mut automation)
+    let exit = JobRunner::new(&store, job_assets.snapshots, &mut automation)
         .resume()
         .map_err(map_runner)?;
-    println!("batch_complete");
-    Ok(())
+    match exit {
+        sticker_job::BatchExit::Complete => {
+            println!("batch_complete");
+            Ok(())
+        }
+        sticker_job::BatchExit::StoppedAfter(_) | sticker_job::BatchExit::Incomplete { .. } => {
+            Err(CliError("E_BATCH_INCOMPLETE"))
+        }
+        sticker_job::BatchExit::FinishedWithFailures { .. } => Err(CliError("E_BATCH_FAILURES")),
+    }
+}
+
+impl JobLock {
+    fn acquire(db: &Path) -> CliResult<Self> {
+        let lock_path = job_lock_path(db);
+        reject_symlink_components(&lock_path)?;
+        let parent = lock_path.parent().ok_or(CliError("E_JOB_LOCK"))?;
+        fs::create_dir_all(parent).map_err(|_| CliError("E_JOB_LOCK"))?;
+        let mut options = fs::OpenOptions::new();
+        options.read(true).write(true).create(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        }
+        let file = options
+            .open(&lock_path)
+            .map_err(|_| CliError("E_JOB_LOCK"))?;
+        let metadata = file.metadata().map_err(|_| CliError("E_JOB_LOCK"))?;
+        if !metadata.is_file() {
+            return Err(CliError("E_JOB_LOCK"));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if metadata.nlink() != 1 {
+                return Err(CliError("E_JOB_LOCK"));
+            }
+        }
+        file.try_lock_exclusive().map_err(|error| {
+            if error.kind() == std::io::ErrorKind::WouldBlock {
+                CliError("E_JOB_LOCKED")
+            } else {
+                CliError("E_JOB_LOCK")
+            }
+        })?;
+        Ok(Self { _file: file })
+    }
 }
 
 fn validate_job_sources(store: &JobStore, staged_dir: &Path) -> CliResult<()> {
@@ -930,20 +1478,101 @@ fn map_runner(error: sticker_job::RunnerError) -> CliError {
     }
 }
 
-fn report(db: &Path, output: &Path, sanitized: bool) -> CliResult<()> {
+fn report(db: &Path, output: &Path, sanitized: bool, force: bool) -> CliResult<()> {
     let output = safe_output_file(output, sanitized)?;
     let db = safe_existing_db(db)?;
+    reject_reserved_job_output(&output, &db)?;
+    if output == db {
+        return Err(CliError("E_REPORT_OUTPUT"));
+    }
+    let replaceable = match fs::symlink_metadata(&output) {
+        Ok(_) => {
+            if same_file::is_same_file(&output, &db).map_err(|_| CliError("E_REPORT_OUTPUT"))? {
+                return Err(CliError("E_REPORT_OUTPUT"));
+            }
+            if !force {
+                return Err(CliError("E_REPORT_OUTPUT_EXISTS"));
+            }
+            Some(validate_existing_report(&output)?)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => return Err(CliError("E_REPORT_OUTPUT")),
+    };
     let store = JobStore::open_read_only(&db).map_err(|_| CliError("E_JOB_DB"))?;
     let mut counts = BTreeMap::new();
     for item in store.all_items().map_err(|_| CliError("E_JOB_DB"))? {
         *counts.entry(item.state.as_str()).or_insert(0usize) += 1;
     }
-    let mut text = String::from("# Sticker PoC report\n\nSanitized: yes\n\n");
+    let mut text = String::from(REPORT_MARKER);
+    text.push_str("# Sticker PoC report\n\nSanitized: yes\n\n");
     for (state, count) in counts {
         text.push_str(&format!("- {state}: {count}\n"));
     }
-    atomic_write(&output, text.as_bytes())?;
+    match replaceable {
+        Some(existing) => atomic_force_report(&output, &db, text.as_bytes(), &existing)?,
+        None => atomic_create_new(&output, text.as_bytes())?,
+    }
     println!("report_complete");
+    Ok(())
+}
+
+struct ValidatedExistingReport {
+    identity: same_file::Handle,
+}
+
+fn validate_existing_report(path: &Path) -> CliResult<ValidatedExistingReport> {
+    reject_symlink_components(path)?;
+    let metadata = fs::symlink_metadata(path).map_err(|_| CliError("E_REPORT_OUTPUT"))?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return Err(CliError("E_REPORT_OUTPUT"));
+    }
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = options
+        .open(path)
+        .map_err(|_| CliError("E_REPORT_OUTPUT"))?;
+    let opened = file.metadata().map_err(|_| CliError("E_REPORT_OUTPUT"))?;
+    if !opened.is_file() {
+        return Err(CliError("E_REPORT_OUTPUT"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if metadata.nlink() != 1
+            || opened.nlink() != 1
+            || metadata.dev() != opened.dev()
+            || metadata.ino() != opened.ino()
+        {
+            return Err(CliError("E_REPORT_OUTPUT"));
+        }
+    }
+    let mut marker = vec![0; REPORT_MARKER.len()];
+    file.read_exact(&mut marker)
+        .map_err(|_| CliError("E_REPORT_OUTPUT"))?;
+    if marker != REPORT_MARKER.as_bytes() {
+        return Err(CliError("E_REPORT_OUTPUT"));
+    }
+    let identity = same_file::Handle::from_file(file).map_err(|_| CliError("E_REPORT_OUTPUT"))?;
+    Ok(ValidatedExistingReport { identity })
+}
+
+fn reject_reserved_job_output(output: &Path, db: &Path) -> CliResult<()> {
+    let lock = job_lock_path(db);
+    let assets = job_assets_root(db);
+    if output == lock || output.starts_with(&assets) {
+        return Err(CliError("E_REPORT_OUTPUT"));
+    }
+    if output.exists()
+        && lock.exists()
+        && same_file::is_same_file(output, lock).map_err(|_| CliError("E_REPORT_OUTPUT"))?
+    {
+        return Err(CliError("E_REPORT_OUTPUT"));
+    }
     Ok(())
 }
 
@@ -1060,6 +1689,11 @@ fn atomic_json(path: &Path, value: &impl Serialize) -> CliResult<()> {
     )
 }
 
+fn atomic_json_create_new(path: &Path, value: &impl Serialize) -> CliResult<()> {
+    let bytes = serde_json::to_vec_pretty(value).map_err(|_| CliError("E_OUTPUT_WRITE"))?;
+    atomic_create_new(path, &bytes).map_err(|_| CliError("E_OUTPUT_WRITE"))
+}
+
 fn atomic_write(path: &Path, bytes: &[u8]) -> CliResult<()> {
     reject_symlink_components(path)?;
     let parent = path.parent().ok_or(CliError("E_OUTPUT_PATH"))?;
@@ -1081,4 +1715,235 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> CliResult<()> {
         let _ = fs::remove_file(&temporary);
     }
     result.map_err(|_| CliError("E_OUTPUT_WRITE"))
+}
+
+fn atomic_create_new(path: &Path, bytes: &[u8]) -> CliResult<()> {
+    reject_symlink_components(path)?;
+    let parent = path.parent().ok_or(CliError("E_OUTPUT_PATH"))?;
+    fs::create_dir_all(parent).map_err(|_| CliError("E_OUTPUT_WRITE"))?;
+    reject_symlink_components(parent)?;
+    let temporary = parent.join(format!(".sticker-poc-{}.tmp", Uuid::new_v4()));
+    let result = (|| -> std::io::Result<()> {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        publish_no_replace(&temporary, path)?;
+        fs::File::open(parent)?.sync_all()?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result.map_err(|error| {
+        if error.kind() == std::io::ErrorKind::AlreadyExists {
+            CliError("E_REPORT_OUTPUT_EXISTS")
+        } else {
+            CliError("E_OUTPUT_WRITE")
+        }
+    })
+}
+
+fn publish_no_replace(source: &Path, destination: &Path) -> std::io::Result<()> {
+    #[cfg(any(
+        target_vendor = "apple",
+        target_os = "linux",
+        target_os = "android",
+        target_os = "redox"
+    ))]
+    {
+        use rustix::fs::{CWD, RenameFlags, renameat_with};
+        renameat_with(CWD, source, CWD, destination, RenameFlags::NOREPLACE).map_err(Into::into)
+    }
+    #[cfg(not(any(
+        target_vendor = "apple",
+        target_os = "linux",
+        target_os = "android",
+        target_os = "redox"
+    )))]
+    {
+        let _ = (source, destination);
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "atomic no-replace publication is unavailable",
+        ))
+    }
+}
+
+fn atomic_force_report(
+    path: &Path,
+    db: &Path,
+    bytes: &[u8],
+    expected: &ValidatedExistingReport,
+) -> CliResult<()> {
+    reject_symlink_components(path)?;
+    let parent = path.parent().ok_or(CliError("E_OUTPUT_PATH"))?;
+    reject_symlink_components(parent)?;
+    let temporary = parent.join(format!(".sticker-poc-{}.tmp", Uuid::new_v4()));
+    let result = (|| -> CliResult<()> {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+            .map_err(|_| CliError("E_OUTPUT_WRITE"))?;
+        file.write_all(bytes)
+            .map_err(|_| CliError("E_OUTPUT_WRITE"))?;
+        file.sync_all().map_err(|_| CliError("E_OUTPUT_WRITE"))?;
+
+        let current = validate_existing_report(path)?;
+        if current.identity != expected.identity
+            || same_file::is_same_file(path, db).map_err(|_| CliError("E_REPORT_OUTPUT"))?
+        {
+            return Err(CliError("E_REPORT_OUTPUT"));
+        }
+        fs::rename(&temporary, path).map_err(|_| CliError("E_OUTPUT_WRITE"))?;
+        fs::File::open(parent)
+            .and_then(|directory| directory.sync_all())
+            .map_err(|_| CliError("E_OUTPUT_WRITE"))?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}
+
+#[cfg(all(test, unix))]
+mod unit_tests {
+    use super::*;
+    use std::{
+        os::unix::fs::{MetadataExt, PermissionsExt},
+        panic::{AssertUnwindSafe, catch_unwind},
+    };
+
+    #[test]
+    fn crash_after_staged_publication_leaves_one_reusable_link_and_no_temporary() {
+        let temp = tempfile::tempdir().unwrap();
+        let parent = temp.path().canonicalize().unwrap();
+        let staged = parent.join("staged.png");
+        let bytes = encode_static(0, false, ImageFormat::Png).unwrap();
+        let fingerprint = fingerprint_bytes(&bytes).unwrap();
+        let crash = catch_unwind(AssertUnwindSafe(|| {
+            atomic_stage_write_with_after_publish(&staged, &bytes, || {
+                panic!("simulated crash after staged publication");
+            })
+            .unwrap();
+        }));
+        assert!(crash.is_err());
+        assert_eq!(fs::symlink_metadata(&staged).unwrap().nlink(), 1);
+        assert_eq!(fs::read(&staged).unwrap(), bytes);
+        assert!(fs::read_dir(&parent).unwrap().all(|entry| {
+            !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".staging-")
+        }));
+        validate_existing_stage(&staged, &bytes, &fingerprint).unwrap();
+    }
+
+    #[test]
+    fn atomic_stage_publish_never_changes_a_raced_in_hardlink() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let external = root.join("external-marker");
+        fs::write(&external, b"unchanged").unwrap();
+        fs::set_permissions(&external, fs::Permissions::from_mode(0o644)).unwrap();
+        let staged = root.join("staged.png");
+        fs::hard_link(&external, &staged).unwrap();
+
+        assert!(atomic_stage_write(&staged, b"new bytes").is_err());
+        assert_eq!(fs::read(&external).unwrap(), b"unchanged");
+        assert_eq!(
+            fs::metadata(&external).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
+    }
+
+    #[test]
+    fn job_assets_creation_recovers_private_partial_directories() {
+        for staged_exists in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path().canonicalize().unwrap();
+            let db = root.join("job.sqlite3");
+            let assets_root = job_assets_root(&db);
+            create_private_dir(&assets_root).unwrap();
+            if staged_exists {
+                create_private_dir(&assets_root.join("staged")).unwrap();
+            }
+            let assets = create_job_assets(&db).unwrap();
+            assert!(private_directory(&fs::metadata(assets.staged).unwrap()));
+            assert!(private_directory(&fs::metadata(assets.snapshots).unwrap()));
+        }
+    }
+
+    #[test]
+    fn generated_contract_visuals_validate_individually() {
+        let first_png = encode_static(0, false, ImageFormat::Png).unwrap();
+        for spec in FIXTURE_CONTRACT {
+            let bytes = match spec.kind {
+                FixtureKind::OpaquePng => {
+                    encode_static(spec.index, false, ImageFormat::Png).unwrap()
+                }
+                FixtureKind::TransparentPng => {
+                    encode_static(spec.index, true, ImageFormat::Png).unwrap()
+                }
+                FixtureKind::AnimatedGif => encode_gif(spec.index).unwrap(),
+                FixtureKind::AnimatedWebp => encode_animated_webp(spec.index).unwrap(),
+                FixtureKind::StaticWebp { transparent } => {
+                    encode_static(spec.index, transparent, ImageFormat::WebP).unwrap()
+                }
+                FixtureKind::Duplicate => first_png.clone(),
+                FixtureKind::Corrupt => continue,
+                FixtureKind::CandidateDimension => {
+                    let mut bytes = Vec::new();
+                    DynamicImage::ImageRgba8(draw_image(
+                        spec.index,
+                        false,
+                        CANDIDATE_MAX_DIMENSION + 1,
+                    ))
+                    .write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png)
+                    .unwrap();
+                    bytes
+                }
+                FixtureKind::CandidateBytes => {
+                    let mut bytes = encode_gif(spec.index).unwrap();
+                    bytes.resize(CANDIDATE_MAX_BYTES + 1, 0);
+                    bytes
+                }
+            };
+            let fingerprint = fingerprint_bytes(&bytes).unwrap();
+            if validate_fixture_visual(spec, &bytes, &fingerprint).is_err() {
+                let frames = decode_fixture_frames(spec.kind, &bytes).unwrap();
+                for (variant, frame) in frames.iter().enumerate() {
+                    let glyph_mismatch =
+                        (11..21)
+                            .flat_map(|y| (7..24).map(move |x| (x, y)))
+                            .find(|(x, y)| {
+                                let pixel = frame.get_pixel(*x, *y);
+                                let white = pixel[0] >= 220
+                                    && pixel[1] >= 220
+                                    && pixel[2] >= 220
+                                    && pixel[3] >= 220;
+                                white != glyph_pixel(spec.index, *x, *y)
+                            });
+                    eprintln!(
+                        "{} variant={variant} frames={} size={:?} corner={:?} transparent={} glyph_mismatch={glyph_mismatch:?}",
+                        spec.name,
+                        frames.len(),
+                        frame.dimensions(),
+                        frame.get_pixel(0, 0),
+                        frame.pixels().any(|pixel| pixel[3] < 255)
+                    );
+                }
+            }
+            assert!(
+                validate_fixture_visual(spec, &bytes, &fingerprint).is_ok(),
+                "{}",
+                spec.name
+            );
+        }
+    }
 }
