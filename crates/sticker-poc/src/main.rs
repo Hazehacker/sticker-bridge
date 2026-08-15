@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     env, fs,
-    io::{BufReader, Cursor, Read, Write},
+    io::{BufReader, Cursor, Read, Seek, SeekFrom, Write},
     path::{Component, Path, PathBuf},
 };
 use sticker_core::{MediaFingerprint, fingerprint_bytes};
@@ -1517,10 +1517,22 @@ fn report(db: &Path, output: &Path, sanitized: bool, force: bool) -> CliResult<(
 }
 
 struct ValidatedExistingReport {
+    file: fs::File,
     identity: same_file::Handle,
 }
 
 fn validate_existing_report(path: &Path) -> CliResult<ValidatedExistingReport> {
+    let (mut file, identity) = validate_existing_regular(path)?;
+    let mut marker = vec![0; REPORT_MARKER.len()];
+    file.read_exact(&mut marker)
+        .map_err(|_| CliError("E_REPORT_OUTPUT"))?;
+    if marker != REPORT_MARKER.as_bytes() {
+        return Err(CliError("E_REPORT_OUTPUT"));
+    }
+    Ok(ValidatedExistingReport { file, identity })
+}
+
+fn validate_existing_regular(path: &Path) -> CliResult<(fs::File, same_file::Handle)> {
     reject_symlink_components(path)?;
     let metadata = fs::symlink_metadata(path).map_err(|_| CliError("E_REPORT_OUTPUT"))?;
     if !metadata.is_file() || metadata.file_type().is_symlink() {
@@ -1533,7 +1545,7 @@ fn validate_existing_report(path: &Path) -> CliResult<ValidatedExistingReport> {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW);
     }
-    let mut file = options
+    let file = options
         .open(path)
         .map_err(|_| CliError("E_REPORT_OUTPUT"))?;
     let opened = file.metadata().map_err(|_| CliError("E_REPORT_OUTPUT"))?;
@@ -1551,14 +1563,10 @@ fn validate_existing_report(path: &Path) -> CliResult<ValidatedExistingReport> {
             return Err(CliError("E_REPORT_OUTPUT"));
         }
     }
-    let mut marker = vec![0; REPORT_MARKER.len()];
-    file.read_exact(&mut marker)
-        .map_err(|_| CliError("E_REPORT_OUTPUT"))?;
-    if marker != REPORT_MARKER.as_bytes() {
-        return Err(CliError("E_REPORT_OUTPUT"));
-    }
-    let identity = same_file::Handle::from_file(file).map_err(|_| CliError("E_REPORT_OUTPUT"))?;
-    Ok(ValidatedExistingReport { identity })
+    let identity =
+        same_file::Handle::from_file(file.try_clone().map_err(|_| CliError("E_REPORT_OUTPUT"))?)
+            .map_err(|_| CliError("E_REPORT_OUTPUT"))?;
+    Ok((file, identity))
 }
 
 fn reject_reserved_job_output(output: &Path, db: &Path) -> CliResult<()> {
@@ -1772,18 +1780,58 @@ fn publish_no_replace(source: &Path, destination: &Path) -> std::io::Result<()> 
     }
 }
 
+fn exchange_paths(first: &Path, second: &Path) -> std::io::Result<()> {
+    #[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
+    {
+        use rustix::fs::{CWD, RenameFlags, renameat_with};
+        renameat_with(CWD, first, CWD, second, RenameFlags::EXCHANGE).map_err(Into::into)
+    }
+    #[cfg(not(any(target_vendor = "apple", target_os = "linux", target_os = "android")))]
+    {
+        let _ = (first, second);
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "atomic exchange is unavailable",
+        ))
+    }
+}
+
 fn atomic_force_report(
     path: &Path,
     db: &Path,
     bytes: &[u8],
     expected: &ValidatedExistingReport,
 ) -> CliResult<()> {
+    atomic_force_report_with_hooks(path, db, bytes, expected, || {}, || {})
+}
+
+fn atomic_force_report_with_hooks(
+    path: &Path,
+    db: &Path,
+    bytes: &[u8],
+    expected: &ValidatedExistingReport,
+    before_exchange: impl FnOnce(),
+    after_first_exchange: impl FnOnce(),
+) -> CliResult<()> {
+    expected
+        .file
+        .try_lock_exclusive()
+        .map_err(|_| CliError("E_REPORT_OUTPUT"))?;
     reject_symlink_components(path)?;
     let parent = path.parent().ok_or(CliError("E_OUTPUT_PATH"))?;
     reject_symlink_components(parent)?;
-    let temporary = parent.join(format!(".sticker-poc-{}.tmp", Uuid::new_v4()));
-    let result = (|| -> CliResult<()> {
+
+    let current = validate_existing_report(path)?;
+    if current.identity != expected.identity
+        || same_file::is_same_file(path, db).map_err(|_| CliError("E_REPORT_OUTPUT"))?
+    {
+        return Err(CliError("E_REPORT_OUTPUT"));
+    }
+
+    let temporary = parent.join(format!(".sticker-poc-quarantine-{}.tmp", Uuid::new_v4()));
+    let temporary_file = (|| -> CliResult<fs::File> {
         let mut file = fs::OpenOptions::new()
+            .read(true)
             .write(true)
             .create_new(true)
             .open(&temporary)
@@ -1791,23 +1839,89 @@ fn atomic_force_report(
         file.write_all(bytes)
             .map_err(|_| CliError("E_OUTPUT_WRITE"))?;
         file.sync_all().map_err(|_| CliError("E_OUTPUT_WRITE"))?;
-
-        let current = validate_existing_report(path)?;
-        if current.identity != expected.identity
-            || same_file::is_same_file(path, db).map_err(|_| CliError("E_REPORT_OUTPUT"))?
-        {
+        file.try_lock_exclusive()
+            .map_err(|_| CliError("E_REPORT_OUTPUT"))?;
+        file.seek(SeekFrom::Start(0))
+            .map_err(|_| CliError("E_REPORT_OUTPUT"))?;
+        let mut marker = vec![0; REPORT_MARKER.len()];
+        file.read_exact(&mut marker)
+            .map_err(|_| CliError("E_REPORT_OUTPUT"))?;
+        if marker != REPORT_MARKER.as_bytes() {
             return Err(CliError("E_REPORT_OUTPUT"));
         }
-        fs::rename(&temporary, path).map_err(|_| CliError("E_OUTPUT_WRITE"))?;
+        Ok(file)
+    })();
+    let temporary_file = match temporary_file {
+        Ok(file) => file,
+        Err(error) => {
+            let _ = fs::remove_file(&temporary);
+            return Err(error);
+        }
+    };
+    let new_report_identity = same_file::Handle::from_file(
+        temporary_file
+            .try_clone()
+            .map_err(|_| CliError("E_REPORT_OUTPUT"))?,
+    )
+    .map_err(|_| CliError("E_REPORT_OUTPUT"))?;
+
+    before_exchange();
+    if exchange_paths(&temporary, path).is_err() {
+        // EXCHANGE is atomic: on failure the temporary still contains only our new report.
+        let _ = fs::remove_file(&temporary);
+        return Err(CliError("E_REPORT_OUTPUT"));
+    }
+    let _ = fs::File::open(parent).and_then(|directory| directory.sync_all());
+    after_first_exchange();
+
+    let published_is_new = validate_existing_report(path)
+        .map(|report| report.identity == new_report_identity)
+        .unwrap_or(false);
+    let displaced_identity = validate_existing_regular(&temporary)
+        .ok()
+        .map(|(_, identity)| identity);
+    let displaced_is_expected = displaced_identity
+        .as_ref()
+        .is_some_and(|identity| *identity == expected.identity)
+        && validate_existing_report(&temporary).is_ok();
+    if published_is_new && displaced_is_expected {
+        // The only directory entry removed here is the initially validated old report.
+        let old_still_expected = validate_existing_report(&temporary)
+            .map(|report| report.identity == expected.identity)
+            .unwrap_or(false);
+        if !old_still_expected {
+            return Err(CliError("E_REPORT_OUTPUT"));
+        }
+        fs::remove_file(&temporary).map_err(|_| CliError("E_OUTPUT_WRITE"))?;
         fs::File::open(parent)
             .and_then(|directory| directory.sync_all())
             .map_err(|_| CliError("E_OUTPUT_WRITE"))?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
+        return Ok(());
     }
-    result
+
+    // A raw filesystem writer can ignore advisory locks. Restore the displaced
+    // entry atomically and only unlink the new report inode that we still lock.
+    if exchange_paths(&temporary, path).is_err() {
+        // The explicit quarantine path is intentionally preserved for recovery.
+        return Err(CliError("E_REPORT_OUTPUT"));
+    }
+    let _ = fs::File::open(parent).and_then(|directory| directory.sync_all());
+    let restored = displaced_identity
+        .as_ref()
+        .and_then(|identity| {
+            validate_existing_regular(path)
+                .ok()
+                .map(|(_, restored)| restored == *identity)
+        })
+        .unwrap_or(true);
+    let temporary_is_new = validate_existing_report(&temporary)
+        .map(|report| report.identity == new_report_identity)
+        .unwrap_or(false);
+    if restored && temporary_is_new {
+        let _ = fs::remove_file(&temporary);
+        let _ = fs::File::open(parent).and_then(|directory| directory.sync_all());
+    }
+    Err(CliError("E_REPORT_OUTPUT"))
 }
 
 #[cfg(all(test, unix))]
@@ -1817,6 +1931,102 @@ mod unit_tests {
         os::unix::fs::{MetadataExt, PermissionsExt},
         panic::{AssertUnwindSafe, catch_unwind},
     };
+
+    #[test]
+    fn force_publication_never_deletes_a_victim_raced_in_after_validation() {
+        for (label, victim_bytes) in [
+            ("non-report", b"protected victim".to_vec()),
+            (
+                "other-report",
+                format!("{REPORT_MARKER}# Other generated report\n").into_bytes(),
+            ),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path().canonicalize().unwrap();
+            let db = root.join("job.sqlite3");
+            fs::write(&db, b"database identity").unwrap();
+            let output = root.join("report.md");
+            fs::write(&output, format!("{REPORT_MARKER}# Old report\n")).unwrap();
+            let expected = validate_existing_report(&output).unwrap();
+            let moved_old = root.join("moved-old-report.md");
+            let victim = root.join("victim");
+            fs::write(&victim, &victim_bytes).unwrap();
+            let victim_identity = same_file::Handle::from_path(&victim).unwrap();
+
+            let result = atomic_force_report_with_hooks(
+                &output,
+                &db,
+                format!("{REPORT_MARKER}# New report\n").as_bytes(),
+                &expected,
+                || {
+                    fs::rename(&output, &moved_old).unwrap();
+                    fs::rename(&victim, &output).unwrap();
+                },
+                || {},
+            );
+
+            assert!(
+                matches!(result, Err(CliError("E_REPORT_OUTPUT"))),
+                "{label}"
+            );
+            assert_eq!(fs::read(&output).unwrap(), victim_bytes, "{label}");
+            assert_eq!(
+                same_file::Handle::from_path(&output).unwrap(),
+                victim_identity,
+                "{label}"
+            );
+            assert!(moved_old.exists(), "{label}");
+        }
+    }
+
+    #[test]
+    fn locked_report_inode_blocks_a_later_force_until_publication_finishes() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let db = root.join("job.sqlite3");
+        fs::write(&db, b"database identity").unwrap();
+        let output = root.join("report.md");
+        fs::write(&output, format!("{REPORT_MARKER}# Initial report\n")).unwrap();
+        let first_expected = validate_existing_report(&output).unwrap();
+        let first_bytes = format!("{REPORT_MARKER}# First force\n").into_bytes();
+        let second_bytes = format!("{REPORT_MARKER}# Second force wins\n").into_bytes();
+
+        let first_result = atomic_force_report_with_hooks(
+            &output,
+            &db,
+            &first_bytes,
+            &first_expected,
+            || {},
+            || {
+                let expected = validate_existing_report(&output).unwrap();
+                let identity_before = same_file::Handle::from_path(&output).unwrap();
+                let second_result = atomic_force_report(&output, &db, &second_bytes, &expected);
+                assert!(matches!(second_result, Err(CliError("E_REPORT_OUTPUT"))));
+                assert_eq!(fs::read(&output).unwrap(), first_bytes);
+                assert_eq!(
+                    same_file::Handle::from_path(&output).unwrap(),
+                    identity_before
+                );
+            },
+        );
+
+        assert!(first_result.is_ok());
+        assert_eq!(fs::read(&output).unwrap(), first_bytes);
+        let second_expected = validate_existing_report(&output).unwrap();
+        atomic_force_report(&output, &db, &second_bytes, &second_expected).unwrap();
+        assert_eq!(fs::read(&output).unwrap(), second_bytes);
+        let quarantines = fs::read_dir(&root)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with(".sticker-poc-quarantine-")
+            })
+            .collect::<Vec<_>>();
+        assert!(quarantines.is_empty());
+    }
 
     #[test]
     fn crash_after_staged_publication_leaves_one_reusable_link_and_no_temporary() {

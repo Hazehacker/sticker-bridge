@@ -647,6 +647,96 @@ fn report_force_only_replaces_generated_versioned_reports() {
         first_identity,
         "force publication must atomically replace the validated old report"
     );
+
+    let forced_fresh = unique_poc("report-force-create-new", "md");
+    poc()
+        .args([
+            "report",
+            "--db",
+            db.to_str().unwrap(),
+            "--output",
+            forced_fresh.to_str().unwrap(),
+            "--force",
+        ])
+        .assert()
+        .success();
+    assert!(
+        fs::read_to_string(forced_fresh)
+            .unwrap()
+            .starts_with("<!-- sticker-poc-report schema=1 sanitized=true -->")
+    );
+}
+
+#[test]
+fn report_force_respects_an_inode_lock_across_processes() {
+    let db = initialized_report_db(&format!(
+        "report-force-lock-{}.sqlite3",
+        uuid::Uuid::new_v4()
+    ));
+    let output = unique_poc("report-force-lock", "md");
+    poc()
+        .args([
+            "report",
+            "--db",
+            db.to_str().unwrap(),
+            "--output",
+            output.to_str().unwrap(),
+        ])
+        .assert()
+        .success();
+
+    let before_bytes = fs::read(&output).unwrap();
+    let before_identity = same_file::Handle::from_path(&output).unwrap();
+    let locked_report = fs::OpenOptions::new().read(true).open(&output).unwrap();
+    fs2::FileExt::try_lock_exclusive(&locked_report).unwrap();
+
+    poc()
+        .args([
+            "report",
+            "--db",
+            db.to_str().unwrap(),
+            "--output",
+            output.to_str().unwrap(),
+            "--force",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("E_REPORT_OUTPUT"));
+    assert_eq!(fs::read(&output).unwrap(), before_bytes);
+    assert_eq!(
+        same_file::Handle::from_path(&output).unwrap(),
+        before_identity
+    );
+
+    fs2::FileExt::unlock(&locked_report).unwrap();
+    drop(locked_report);
+    let store = JobStore::open_existing(&db).unwrap();
+    let item = store.all_items().unwrap().remove(0);
+    store
+        .mark_import_started(item.id, "/snapshot.json", br#"{}"#)
+        .unwrap();
+    poc()
+        .args([
+            "report",
+            "--db",
+            db.to_str().unwrap(),
+            "--output",
+            output.to_str().unwrap(),
+            "--force",
+        ])
+        .assert()
+        .success();
+    let after_bytes = fs::read(&output).unwrap();
+    assert_ne!(after_bytes, before_bytes);
+    assert!(
+        String::from_utf8(after_bytes)
+            .unwrap()
+            .contains("Importing: 1")
+    );
+    assert_ne!(
+        same_file::Handle::from_path(&output).unwrap(),
+        before_identity
+    );
 }
 
 #[test]
